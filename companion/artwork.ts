@@ -11,6 +11,7 @@ import {
 import {
   executionSvg,
   preparePaths,
+  prepareLayerJob,
   validatePreparedJob,
   JobSequence,
   PlotterSession,
@@ -20,6 +21,7 @@ import {
 import { VirtualClock, VirtualEbb } from "@thierryc/plotter-core/virtual";
 import { Resvg } from "@resvg/resvg-js";
 import { readSvgScene, svgScenePaths } from "../src/svg-scene";
+import { penHeightCalibrationLayers } from "../src/pen-height-calibration";
 import { coreOptions } from "../src/core-settings";
 import { JobStore, atomicJson } from "../server/jobs";
 import {
@@ -39,6 +41,7 @@ export interface Artifact {
   name: string;
 }
 export interface JobInfo {
+  kind?: "pen-height-sheet";
   id: string;
   status: string;
   createdAt: string;
@@ -255,6 +258,18 @@ export async function prepareJob(
     intervalMs: 0,
     requireContinue: false,
   });
+  return storePreparedJob(directory, id, requestId, config, job);
+}
+
+export async function preparePenHeightSheet(directory: string, id: string, requestId: string, config: MachineConfig) {
+  const layers = penHeightCalibrationLayers(config.widthMm, config.heightMm, config);
+  const job = prepareLayerJob(layers, coreOptions(settings(config)));
+  return storePreparedJob(directory, id, requestId, config, job, "pen-height-sheet");
+}
+
+async function storePreparedJob(directory: string, id: string, requestId: string, config: MachineConfig, job: PreparedJob, kind?: JobInfo["kind"]): Promise<JobInfo> {
+  const copies = job.repeat.copies;
+  if (typeof copies !== "number") throw new Error("Specify a finite number of copies.");
   const jobBytes = JSON.stringify(job);
   if (Buffer.byteLength(jobBytes) > MAX_BYTES)
     throw new Error("Prepared job exceeds 32 MiB.");
@@ -281,6 +296,7 @@ export async function prepareJob(
   await writeFile(previewPath, png, { mode: 0o600 });
   const info: JobInfo = {
     id,
+    kind,
     status: "pending",
     createdAt: new Date().toISOString(),
     configDigest: fingerprint(config),
@@ -289,7 +305,7 @@ export async function prepareJob(
     durationMs: job.program.durationMs * copies,
     drawingMm: job.program.drawingMm * copies,
     travelMm: job.program.travelMm * copies,
-    passes: paths.reduce<string[]>((a, p) => {
+    passes: job.paths.reduce<string[]>((a, p) => {
       if (a.at(-1) !== p.tool) a.push(p.tool);
       return a;
     }, []),

@@ -6,7 +6,7 @@ export function parseLayerControls(label:string):LayerControls {
  if(rest.startsWith('%'))return{number:null,documentation:true,pause:false,delayMs:0,label:rest.slice(1)};
  if(rest.startsWith('!')){pause=true;rest=rest.slice(1);}const number=rest.match(/^\d+/);if(number)rest=rest.slice(number[0].length);
  const result:LayerControls={number:number?Number(number[0]):null,documentation:false,pause,delayMs:0,label:''};
- for(;;){const token=rest.match(/^\+([hSdMg])(\d+)/i);if(!token)break;rest=rest.slice(token[0].length);const value=Number(token[2]);switch(token[1]!.toLowerCase()){
+ for(;;){const token=rest.match(/^\+(h)(\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i)??rest.match(/^\+([SdMg])(\d+)/i);if(!token)break;rest=rest.slice(token[0].length);const value=Number(token[2]);switch(token[1]!.toLowerCase()){
   case'd':if(value>86400000)throw new PlotterError('invalid-plan','Layer delay exceeds one day.');result.delayMs=value;break;
   case'h':if(value>100)throw new PlotterError('invalid-plan','Invalid layer height.');result.penDown=value;break;
   case's':if(value<1||value>110)throw new PlotterError('invalid-plan','Invalid layer speed percent.');result.speedPercent=value;break;

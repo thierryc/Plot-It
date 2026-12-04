@@ -50,6 +50,7 @@ struct ProgressSnapshot: Decodable, Equatable {
     var copies: Int?
 }
 struct Job: Decodable, Equatable {
+    var kind: String?
     var id: String
     var status: String
     var previewPath: String?

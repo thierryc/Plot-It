@@ -211,6 +211,8 @@ struct MachineSetup: View {
                     if model.status?.ready == true { Label("Origin established", systemImage: "checkmark").font(.caption).foregroundStyle(Color.plotItMagenta) }
                 }.disabled(model.active || model.busy)
             }
+            PenHeightSheetControls(model: model)
+                .disabled(editor.needsSave || editor.remoteChanged || model.active || model.busy || !model.serviceAvailable)
             Text("Hardware profiles are experimental until independently tested on the matching machine.").font(.caption).foregroundStyle(.secondary)
         }
         .onChange(of: editor.paperFormat) { editor.selectPaper(papers) }
@@ -219,6 +221,31 @@ struct MachineSetup: View {
         .confirmationDialog("Use the carriage’s current physical position as the origin?", isPresented: $captureOrigin) {
             Button("Set Origin") { Task { await model.perform("origin", success: "Origin established.") } }
         } message: { Text("Make sure the carriage is in the intended starting position and the paper is secured.") }
+    }
+}
+
+private struct PenHeightSheetControls: View {
+    let model: CompanionModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Pen height calibration").font(.headline)
+            Text("Compare the four corners and center using your saved pen heights.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Prepare Calibration Sheet") { Task { await model.perform("prepare_pen_height_sheet") } }
+                .disabled(model.status?.configured != true || model.status?.preparing == true)
+            if let job = model.status?.lastJob, job.kind == "pen-height-sheet" {
+                if job.status == "preparing" {
+                    ProgressView("Preparing sheet…")
+                } else if job.status == "pending" {
+                    if let path = job.previewPath { DrawingPreview(path: path).equatable() }
+                    Button("Plot Calibration Sheet") { Task { await model.perform("start_job", ["id": job.id]) } }
+                        .disabled(!model.armed)
+                } else if let error = job.error {
+                    Text(error).foregroundStyle(.red)
+                }
+            }
+        }
     }
 }
 

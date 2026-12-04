@@ -252,7 +252,8 @@ describe("local companion integration", () => {
       );
       cleanup.push(() => client.close());
       const advertised = (await client.listTools()).tools;
-      expect(advertised).toHaveLength(16);
+      expect(advertised.map(tool => tool.name)).toContain("prepare_pen_height_sheet");
+      expect(advertised).toHaveLength(17);
       expect(advertised.find(t => t.name === "show_plot_progress")?._meta?.ui).toEqual(name === "claude-code-test" ? { resourceUri: PROGRESS_URI } : undefined);
     }
     const call = async (

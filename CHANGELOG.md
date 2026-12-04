@@ -1,5 +1,11 @@
 # Changelog
 
+## Web 0.1.0-alpha.1 · Pen-height calibration
+
+- Add a calibration sheet from **More elements**. It follows the active pen-up and pen-down heights, checks all four corners and repeats the sweep at the center.
+- Label each sample by height. Interior rows are spaced four percentage points apart, with the exact configured endpoints included.
+- Show the inch dimensions in the 9 × 12 in (Arch A) paper preset.
+
 ## Unreleased alpha
 
 - SVG editing, single-line and outline text, pen passes, fills and simulation.

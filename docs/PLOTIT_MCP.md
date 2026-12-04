@@ -40,6 +40,7 @@ Ask: “Use PlotIt to list its stroke fonts. Make a small hello-world drawing, p
 | `set_plotter_origin` | Capture the carriage's current position after explicit physical confirmation |
 | `list_fonts` | Bundled OpenPlotFont faces and supported text layout |
 | `create_artwork` | SVG content/file, normalized paths, or stroke-font text |
+| `prepare_pen_height_sheet` | Prepare a four-corner and center calibration sheet using saved pen heights |
 | `prepare_job` | Arrange artifacts and compile an immutable job; returns a preparing ID |
 | `simulate_job` | Background virtual execution without opening USB |
 | `get_job` | Poll preparation, simulation and physical lifecycle; optionally include PNG preview |

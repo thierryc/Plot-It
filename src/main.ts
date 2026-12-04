@@ -33,7 +33,7 @@ import { fillDocumentKey } from './fill-dom';
 import { defaultFillSettings, type FillSettings } from './model';
 import { prepareJob } from "./plot-job";
 import { PlotWorkspace } from "./plot-workspace";
-import { calibrationSheet } from './calibration';
+import { calibrationSheet, penHeightCalibrationSheet } from './calibration';
 import { DOCUMENT_EXTENSION, MAX_DOCUMENT_BYTES, documentFontIds, isPlotItDocumentFile, parsePlotIt, serializePlotIt } from './document-file';
 import { exportDocumentFonts, importDocumentFonts } from './typography';
 import { EditorViewport, elementToWorldMatrix, itemWorldBounds, unionBounds, worldPoint, viewportPoint, type WorldBounds } from './editor-viewport';
@@ -743,9 +743,10 @@ async function action(name: string): Promise<void> {
   if (name === "export") void downloadSvg();
   if (name === 'save-document') void saveDocument();
   if (name === 'load-document') { const input = app.querySelector<HTMLInputElement>('#document-input')!; input.value = ''; input.click(); }
-  if (name === 'surface-calibration') {
+  if (name === 'surface-calibration' || name === 'pen-height-calibration') {
     try {
-      const item = calibrationSheet(state.paper, state.settings.margin, Number(app.querySelector<HTMLInputElement>('#calibration-spacing')!.value));
+      const item = name === 'pen-height-calibration' ? penHeightCalibrationSheet(state.paper, state.settings.margin, state.settings)
+        : calibrationSheet(state.paper, state.settings.margin, Number(app.querySelector<HTMLInputElement>('#calibration-spacing')!.value));
       app.querySelector<HTMLElement>('#more-elements')!.hidePopover();
       commit(() => { state.items.push(item); state.selectedId = item.id; selectedElement = null; state.tool = 'select'; });
       toast('Calibration sheet added. Plot it to check pen contact across the surface.');

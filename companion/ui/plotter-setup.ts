@@ -3,6 +3,8 @@ import type { MachineConfig } from "../common";
 
 interface SetupStatus {
   config: MachineConfig; configDigest: string; configured: boolean; armed: boolean;
+  lastJob?: {id: string; kind?: string; status: string; error?: string; configDigest: string} | null;
+  preparing?: boolean;
   nativeSessionActive: boolean; controlBlocker: string | null;
   machineProfiles: { id: string; name: string }[];
   paperPresets: { name: string; width: number; height: number }[];
@@ -50,6 +52,13 @@ function populate() {
 function render() {
   if (!state) return;
   const canSetup = state.nativeSessionActive && idle() && !busy;
+  const sheet = state.lastJob?.kind === "pen-height-sheet" ? state.lastJob : undefined;
+  const current = sheet?.configDigest === state.configDigest;
+  get<HTMLButtonElement>("prepare-sheet").disabled = !state.configured || busy || !idle() || !!state.preparing || dirty || conflict;
+  const plot = get<HTMLButtonElement>("plot-sheet");
+  plot.hidden = !current || sheet?.status !== "pending";
+  plot.disabled = plot.hidden || !state.armed || !canSetup || dirty || conflict;
+  get("sheet-status").textContent = sheet?.error ?? (current && sheet ? `Calibration sheet · ${sheet.status}` : "");
   const usb = state.runner?.connected === true;
   const origin = usb && ["automatic", "explicit"].includes(state.runner?.origin ?? "unset");
   get<HTMLFieldSetElement>("fields").disabled = !canSetup;
@@ -91,7 +100,10 @@ async function request(name: string, args: Record<string, unknown> = {}, notice?
   clearTimeout(timer); busy = true; render();
   try {
     const result = await app.callServerTool({ name, arguments: args }, { timeout: 60000 });
-    consume(result, name === "configure_plotter");
+    if (name === "prepare_pen_height_sheet" || name === "start_job") {
+      if (result.isError) throw new Error(result.content?.find(c => c.type === "text")?.text || "Calibration request failed.");
+      consume(await app.callServerTool({name: "get_setup", arguments: {}}));
+    } else consume(result, name === "configure_plotter");
     if (!conflict) message("error");
     if (notice) message("notice", notice);
     if (name === "set_plotter_origin") input("confirm-origin").checked = false;
@@ -115,6 +127,10 @@ form.addEventListener("submit", event => {
 get("reload").addEventListener("click", () => { populate(); message("error"); message("notice", "Loaded the saved machine settings."); render(); });
 get("connect").addEventListener("click", () => void request(state?.runner?.connected ? "disconnect_plotter" : "connect_plotter"));
 get("pen-up").addEventListener("click", () => void request("test_pen", { down: false }, "Pen up test completed."));
+get("prepare-sheet").addEventListener("click", () => void request("prepare_pen_height_sheet"));
+get("plot-sheet").addEventListener("click", () => {
+  if (state?.lastJob?.kind === "pen-height-sheet") void request("start_job", {id: state.lastJob.id});
+});
 get("pen-down").addEventListener("click", () => void request("test_pen", { down: true }, "Pen down test completed."));
 input("confirm-origin").addEventListener("change", render);
 get("set-origin").addEventListener("click", () => { if (input("confirm-origin").checked) void request("set_plotter_origin", { currentPositionConfirmed: true }, "Origin captured. The connected plotter is ready."); });

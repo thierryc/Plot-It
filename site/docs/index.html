@@ -4,7 +4,7 @@
   <p class="eyebrow">Alpha · Active development</p>
   <h1>Start with a drawing.</h1>
   <p class="lede">Import artwork, simulate its paths, and keep an editable copy. You can try the alpha without a plotter or installation.</p>
-  <nav class="contents" aria-label="On this page"><a href="#first-drawing">First drawing</a><a href="#browser">USB plotting</a><a href="#compatibility">Compatibility</a><a href="#contribute">Help test</a></nav>
+  <nav class="contents" aria-label="On this page"><a href="#first-drawing">First drawing</a><a href="#browser">USB plotting</a><a href="#pen-height-calibration">Pen calibration</a><a href="#compatibility">Compatibility</a><a href="#contribute">Help test</a></nav>
   <section id="first-drawing">
     <h2>Import, simulate, save</h2>
     <ol>
@@ -28,6 +28,12 @@
       <li>Load the indicated pen and choose <strong>Start with this pen</strong>. After a fault or interrupted motion, recover origin and prepare a fresh job.</li>
     </ol>
     <p><a href="https://github.com/thierryc/Plot-It/blob/main/docs/GETTING_STARTED.md">First physical test and recovery</a> · <a href="https://developer.chrome.com/docs/capabilities/serial">Web Serial requirements</a></p>
+  </section>
+  <section id="pen-height-calibration">
+    <h2>Check pen height across the sheet</h2>
+    <p>Start with a blank drawing and set the paper size and your Pen up and Pen down heights. In the editor, choose <strong>More elements → Add pen height sheet</strong>, then open <strong>Plot</strong> to prepare it with your current heights.</p>
+    <p>Compare the first unbroken line at each corner and at the center. Each row shows its commanded height as a percentage. Interior rows are four percentage points apart, and both saved endpoints are included. The second center column repeats the samples in reverse order.</p>
+    <p><a href="%BASE_URL%docs/macos/#pen-height-calibration">Calibrate with PlotIt MCP →</a></p>
   </section>
   <section id="compatibility">
     <h2>Experimental hardware profiles</h2>

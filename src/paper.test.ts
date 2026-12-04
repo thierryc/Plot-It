@@ -11,6 +11,14 @@ describe("canvas dimensions", () => {
     paper.width = 250;
     expect(PAPERS[0]?.width).toBe(210);
   });
+  it("labels Arch A by its inch dimensions and restores previously saved paper", () => {
+    expect(restorePaper({ name: "Arch A portrait", width: 228.6, height: 304.8 })).toEqual({
+      name: "9 × 12 in (Arch A) portrait", width: 228.6, height: 304.8,
+    });
+    expect(canvasPaper(304.8, 228.6)).toEqual({
+      name: "9 × 12 in (Arch A) landscape", width: 304.8, height: 228.6,
+    });
+  });
   it("supports custom sizes with decimal millimetre precision", () => {
     const custom = canvasPaper(123.456, 234.567);
     expect(custom).toEqual({ name: "Custom", width: 123.456, height: 234.567 });

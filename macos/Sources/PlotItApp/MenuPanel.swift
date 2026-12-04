@@ -211,7 +211,7 @@ struct JobCard: View {
     }
 }
 
-private struct DrawingPreview: View, Equatable {
+struct DrawingPreview: View, Equatable {
     let path: String
     var body: some View {
         if let image = NSImage(contentsOfFile: path) {

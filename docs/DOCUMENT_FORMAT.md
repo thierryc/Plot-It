@@ -58,7 +58,7 @@ limit is 100 MB, with 20 MB per embedded font.
 
 ## Surface calibration
 
-**More → Calibration sheet** adds one editable object without replacing artwork.
+**More → Add surface grid** adds one editable object without replacing artwork.
 Default spacing is 20 mm; the popover accepts 2–100 mm. Horizontal and vertical
 lines cross evenly across the paper, centered within the safe margin with an
 additional 0.5 mm clearance. The sheet uses one black source color. Plot it with

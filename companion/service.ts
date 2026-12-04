@@ -33,6 +33,7 @@ import { AgentSetup, type Agent } from "./agents";
 import type { JobInfo } from "./artwork";
 import { claimService } from "./ownership";
 import { PAPERS } from "../src/model";
+import { tools as advertisedTools } from "./tools";
 import { plotProgress } from "./progress";
 import { machineProfiles, setupActions, type SetupAction } from "./setup";
 
@@ -397,9 +398,9 @@ export async function startCompanion(options: CompanionOptions) {
         },
       };
     }
-    if (["create_artwork", "prepare_job", "simulate_job"].includes(action) && updateReserved) throw new Error("PlotIt is preparing to install an update.");
+    if (["create_artwork", "prepare_job", "prepare_pen_height_sheet", "simulate_job"].includes(action) && updateReserved) throw new Error("PlotIt is preparing to install an update.");
     if (action === "create_artwork") return worker("create", p);
-    if (action === "prepare_job") {
+    if (action === "prepare_job" || action === "prepare_pen_height_sheet") {
       if (!configured)
         throw new Error(
           "Save your machine and paper settings in PlotIt MCP before preparing a job.",
@@ -412,6 +413,7 @@ export async function startCompanion(options: CompanionOptions) {
       };
       const info: JobInfo = {
         id,
+        kind: action === "prepare_pen_height_sheet" ? "pen-height-sheet" : undefined,
         status: "preparing",
         configDigest: fingerprint(target),
         createdAt: new Date().toISOString(),
@@ -423,7 +425,7 @@ export async function startCompanion(options: CompanionOptions) {
       try {
         await atomicJson(join(directory, "jobs", `${id}.meta.json`), info);
         lastJob = info;
-        void worker("prepare", p, { id, requestId, config: target }, true)
+        void worker(action === "prepare_job" ? "prepare" : action, p, { id, requestId, config: target }, true)
           .then(
             (v) => {
               if (lastJob?.id === id) lastJob = v;
@@ -595,6 +597,7 @@ export async function startCompanion(options: CompanionOptions) {
       return { ready: true };
     });
     if (action === "status") return status();
+    if (action === "prepare_pen_height_sheet" || action === "start_job") return handleMcp(action, p);
     if (action === "devices") return { devices: await devices() };
     if (["save_machine", "connect", "disconnect", "origin", "pen"].includes(action)) return performSetup(action as SetupAction, p);
     if (action === "agent_status")
@@ -665,7 +668,7 @@ export async function startCompanion(options: CompanionOptions) {
       try {
         await client.connect(transport);
         const advertised = await client.listTools();
-        if (advertised.tools.length !== 16)
+        if (advertisedTools.some(tool => !advertised.tools.some(item => item.name === tool.name)))
           throw new Error(
             "The MCP server did not advertise the expected tools.",
           );

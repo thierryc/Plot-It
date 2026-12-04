@@ -1,3 +1,4 @@
+import {refreshPenHeightSheets} from './calibration';
 import {visiblePlotGeometry} from './plot-geometry';
 import {coreOptions} from './core-settings';
 import type { TaskProgress } from './task-progress';
@@ -29,6 +30,7 @@ export function prepareJob(svg: SVGSVGElement, paper: Paper, settings: PlotSetti
       if (settled) return;
       onProgress?.({label: 'Reading plot paths'});
       const work=new WorkSlice(()=>settled); await work.yield();
+      refreshPenHeightSheets(svg, snapshot);
       let paths=await flattenPlotPathsAsync(svg,work,fillPlotPaths(svg),coreOptions(snapshot).curveToleranceMm??.05); work.check();
       if(snapshot.hiddenLineRemoval||svg.querySelector('[clip-path]'))paths=visiblePlotGeometry(svg,paths,coreOptions(snapshot).curveToleranceMm??.05,!!snapshot.hiddenLineRemoval);
       for (const path of paths) path.tool=canonicalColor(path.tool);

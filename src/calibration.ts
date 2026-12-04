@@ -1,3 +1,4 @@
+import { penHeightCalibrationLayers, type PenHeightRange } from './pen-height-calibration';
 import { makeId, type ArtworkItem, type Paper } from './model';
 
 /** Full-length crossing lines reveal weak contact across the entire surface. */
@@ -16,4 +17,37 @@ export function calibrationSheet(paper: Paper, margin: number, spacing = 20): Ar
   ];
   return {id: makeId('calibration'), name: `Surface calibration · ${spacing} mm grid`, markup: paths.join(''),
     viewBox: [0,0,width,height], x: inset, y: inset, width, height, rotation: 0, stroke: '#000000'};
+}
+
+const ink = 'http://www.inkscape.org/namespaces/inkscape';
+
+function penHeightGroups(id: string, width: number, height: number, range: PenHeightRange, margin: number): string {
+  return penHeightCalibrationLayers(width, height, range, margin).map((layer, i) => {
+    const down = layer.overrides?.penDown;
+    const label = i + (down === undefined ? '' : '+h' + down) + '+g4 ' + layer.name;
+    const paths = layer.paths.map(path => '<path d="M' + path.points.map(p => p.x + ',' + p.y).join(' L') + '"/>');
+    return `<g id="${id}-${layer.id}" inkscape:groupmode="layer" inkscape:label="${label}">${paths.join('')}</g>`;
+  }).join('');
+}
+
+export function penHeightCalibrationSheet(paper: Paper, margin: number, range: PenHeightRange): ArtworkItem {
+  const id = makeId('pen-height');
+  const {width, height} = paper;
+  const groups = penHeightGroups(id, width, height, range, margin);
+  return {id, name: 'Pen height calibration',
+    markup: `<g xmlns:inkscape="${ink}" data-pen-height-sheet="${width} ${height} ${margin}" data-pen-height-range="${range.penUp} ${range.penDown}" fill="none">${groups}</g>`,
+    viewBox: [0, 0, width, height], x: 0, y: 0, width, height, rotation: 0, stroke: '#000000'};
+}
+
+/** Regenerate built-in sheets if the active heights changed since insertion or save. */
+export function refreshPenHeightSheets(svg: SVGSVGElement, range: PenHeightRange): void {
+  if (!svg.querySelector('g[data-pen-height-sheet]')) return;
+  const key = `${range.penUp} ${range.penDown}`;
+  for (const group of svg.querySelectorAll<SVGGElement>('g[data-pen-height-sheet]')) {
+    if (group.dataset.penHeightRange === key) continue;
+    const [width, height, margin] = group.dataset.penHeightSheet!.split(' ').map(Number);
+    const id = group.closest<SVGGElement>('[data-item-id]')?.dataset.itemId ?? makeId('pen-height');
+    group.innerHTML = penHeightGroups(id, width!, height!, range, margin!);
+    group.dataset.penHeightRange = key;
+  }
 }

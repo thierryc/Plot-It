@@ -73,7 +73,7 @@ try {
       ),
     }),
   );
-  assert.equal((await client.listTools()).tools.length, 16);
+  assert.equal((await client.listTools()).tools.length, 17);
   const cardResource = await client.readResource({ uri: "ui://plotit/plot-progress-v1.html" });
   assert.equal(cardResource.contents[0].mimeType, "text/html;profile=mcp-app");
   assert(cardResource.contents[0].text.includes("Estimated drawing progress"));
@@ -124,7 +124,7 @@ try {
   });
   assert.equal(started.isError, true);
   console.info(
-    `Packaged runtime passed: ${app}${requestedArchitecture ? " (" + requestedArchitecture + ")" : ""}\n16 tools, setup/progress cards, paper presets, text preparation, PNG preview, simulation, and blocked Start verified. No USB was opened.`,
+    `Packaged runtime passed: ${app}${requestedArchitecture ? " (" + requestedArchitecture + ")" : ""}\n17 tools, setup/progress cards, paper presets, text preparation, PNG preview, simulation, and blocked Start verified. No USB was opened.`,
   );
 } finally {
   await client.close().catch(() => undefined);

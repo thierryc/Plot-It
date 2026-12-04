@@ -11,8 +11,12 @@ Open the top-left menu and double-click the plot name, or choose Rename plot, to
 The top-left menu's **Save** and **Load** use the editable, versioned
 **.plit.json** document format (also accepted as **.plit**), including paper, artwork, plotting preferences
 and custom fonts. Load replaces the current document and can be undone.
-**More → Calibration sheet** adds a grid of crossing lines with adjustable
+**More → Add surface grid** adds a grid of crossing lines with adjustable
 spacing to check pen contact across the surface. See [Document format](DOCUMENT_FORMAT.md).
+
+**More → Add pen height sheet** adds four corner rulers and a paired center ruler. Each row is labeled with its commanded pen height, from your configured pen-up to pen-down height. Interior rows use whole-number heights spaced 4 percentage points apart. The exact endpoints are always included, with up to two decimals printed. The rulers use your pen-down height. The second center column repeats the samples in reverse order. Compare the first continuous mark at each site. The corner rulers sit just inside the safe margin.
+
+In PlotIt MCP, choose **Prepare Calibration Sheet** in machine setup or ask for `prepare_pen_height_sheet`. Once the sheet is ready and the origin is set, choose **Plot Calibration Sheet** or use `start_job` with its job ID.
 
 ## Editing artwork
 

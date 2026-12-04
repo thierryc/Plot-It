@@ -126,7 +126,7 @@ export const PAPERS: Paper[] = [
   ...orientations("A6", 105, 148),
   ...orientations("US Letter", inches(8.5), inches(11)),
   ...orientations("US Legal", inches(8.5), inches(14)),
-  ...orientations("Arch A", inches(9), inches(12)),
+  ...orientations("9 × 12 in (Arch A)", inches(9), inches(12)),
   ...orientations("6 × 8 in", inches(6), inches(8)),
   ...orientations("5 × 7 in", inches(5), inches(7)),
   ...orientations("11 × 14 in", inches(11), inches(14)),

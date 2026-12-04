@@ -4,6 +4,12 @@ PlotIt MCP is a separate macOS 14+ menu-bar application for using a local USB pe
 
 The first public prerelease is `plotit-mcp-v0.1.0-alpha.1`, app version 0.1.0 build 5. Its universal package includes both Apple Silicon and Intel runtimes, is Developer ID signed and notarized, and includes its corresponding source and notices.
 
+## Alpha 6 · Pen-height calibration · build 16
+
+In **Set Up**, choose **Prepare Calibration Sheet** and review the preview. The sheet uses your saved pen-up and pen-down heights, with labeled samples at the four corners and a repeated sweep at the center. Interior rows are four percentage points apart. Agents can prepare the same sheet with `prepare_pen_height_sheet`, then use the regular preview and Start workflow. The paper list shows the dimensions of the 9 × 12 in (Arch A) preset.
+
+The calibration job was exercised on a physical XyloDraw with EBB 3.1.7. An initial run stopped at 38% after a reported position shift. A fresh run with the origin recaptured completed. The cause of the shift is unconfirmed.
+
 ## Alpha 5 · Modern menu window · build 12
 
 The toolbar popup now uses an app-owned transparent native panel, with matching 16-point glass and outer window masks, a native shadow, and popover material on macOS 14–25. It retains drawing previews and controls, follows the status item on its display, scrolls tall content, and dismisses on Escape or outside clicks. macOS 27 uses the native expanded-interface session for menu-bar tracking and keyboard navigation. Native setup/help windows retain update controls, text-editing shortcuts, unsaved-draft handling and dynamic sizing. A DEBUG-only isolated preview and whole-window light/dark captures exercise the actual outer surface without connecting hardware.

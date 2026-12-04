@@ -130,6 +130,7 @@ export const tools: Tool[] = [
       ["source"],
     ),
   ),
+  tool("prepare_pen_height_sheet", "Prepare a pen height calibration job on the saved paper. Four corner rulers and a repeated center ruler sample between the saved pen-up and pen-down heights in roughly 4-point steps. Inspect with get_job and plot with start_job when requested.", schema({})),
   tool(
     "prepare_job",
     "Compile an immutable job using the saved machine settings. Returns a preparing job ID immediately; poll get_job until pending, inspect its preview before start_job. No motion.",
