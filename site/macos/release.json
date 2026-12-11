@@ -1,10 +1,10 @@
 {
   "available": true,
-  "version": "0.1.0",
-  "build": "16",
+  "version": "0.1.1",
+  "build": "26",
   "channel": "alpha",
   "appleSiliconUrl": "",
-  "universalUrl": "https://github.com/thierryc/Plot-It/releases/download/plotit-mcp-v0.1.0-alpha.6/PlotIt-MCP-universal.dmg",
-  "checksumsUrl": "https://github.com/thierryc/Plot-It/releases/download/plotit-mcp-v0.1.0-alpha.6/SHA256SUMS.txt",
-  "releaseNotesUrl": "https://github.com/thierryc/Plot-It/releases/tag/plotit-mcp-v0.1.0-alpha.6"
+  "universalUrl": "https://github.com/thierryc/Plot-It/releases/download/plotit-mcp-v0.1.1-alpha.1/PlotIt-MCP-universal.dmg",
+  "checksumsUrl": "https://github.com/thierryc/Plot-It/releases/download/plotit-mcp-v0.1.1-alpha.1/SHA256SUMS.txt",
+  "releaseNotesUrl": "https://github.com/thierryc/Plot-It/releases/tag/plotit-mcp-v0.1.1-alpha.1"
 }
