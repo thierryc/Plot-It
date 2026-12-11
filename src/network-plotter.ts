@@ -1,3 +1,4 @@
+import {pencilSetupActive,type PencilCommand,type PencilPaper,type PencilSetupStatus} from '@thierryc/plotter-core';
 import { unavailablePower } from './ebb-power';
 import type { PenSettings } from './pen-control';
 import { initialState, type PlotSettings, type Point } from './model';
@@ -51,7 +52,9 @@ export class NetworkPlotter implements PlotDestination {
   async checkPowerSupply() { await this.request('check-power'); return this.powerStatus; }
   get firmwareLabel() { return this.snapshot.firmware; }
   get motionCapabilities(){return this.snapshot.capabilities??null;}
-  get active() { return this.snapshot.jobId !== null && !terminalStatus(this.snapshot.status) && this.snapshot.status !== 'idle'; }
+  get pencilSetup() { return this.connected ? this.snapshot.pencilSetup ?? null : null; }
+  get drawingActive() { return this.snapshot.jobId !== null && !terminalStatus(this.snapshot.status) && this.snapshot.status !== 'idle'; }
+  get active() { return this.drawingActive || pencilSetupActive(this.pencilSetup); }
   get progress(): PlotProgress {
     const state = this.snapshot.status === 'running' ? 'plotting' : this.snapshot.status === 'failed' || this.snapshot.status === 'interrupted' ? 'cancelled' : this.snapshot.status === 'pending' || this.snapshot.status === 'starting' ? 'plotting' : this.snapshot.status;
     return { ...this.snapshot.progress, state };
@@ -67,6 +70,10 @@ export class NetworkPlotter implements PlotDestination {
   get diagnosticPenTrace() { return this.penTrace; }
   get completedCheckpoint(){return this.snapshot.checkpoint;}
   clearCheckpoint(){this.background('clear-checkpoint');}
+  async controlPencilSetup(command:PencilCommand,paper?:PencilPaper,settings?:PlotSettings){
+    return await this.request('pencil-setup',{pencil:command,paper,settings}) as PencilSetupStatus | null;
+  }
+  async finishPencilSetup(){if(this.hasControl && pencilSetupActive(this.pencilSetup))await this.controlPencilSetup({action:'stop',id:this.pencilSetup!.id});}
   async jog(delta:Point,settings:PlotSettings){await this.request('jog',{delta,settings});}
   async home(){await this.request('home',{settings:this.settings});}
   get diagnosticJobTrace() { return this.jobTrace; }
@@ -107,7 +114,7 @@ export class NetworkPlotter implements PlotDestination {
             const freshPosition = next.positionTimestamp !== this.snapshot.positionTimestamp || next.epoch !== this.snapshot.epoch || next.jobId !== this.snapshot.jobId;
             const previousSignal = this.snapshot.signal;
             const freshSignal = next.signal && (next.epoch !== this.snapshot.epoch || next.jobId !== this.snapshot.jobId || next.signal.eventIndex !== previousSignal?.eventIndex || next.signal.phase !== previousSignal?.phase || next.signal.penState !== previousSignal?.penState || next.signal.requestedPenDown !== previousSignal?.requestedPenDown || next.signal.acceptedPenDown !== previousSignal?.acceptedPenDown || next.signal.penHeight !== previousSignal?.penHeight);
-            const changed = !this.networkConnected || next.connected !== this.snapshot.connected || next.connecting !== this.snapshot.connecting || next.jobId !== this.snapshot.jobId || next.status !== this.snapshot.status || next.canAdjustPen !== this.snapshot.canAdjustPen || next.motorsOn !== this.snapshot.motorsOn || next.origin !== this.snapshot.origin || next.error !== this.snapshot.error || JSON.stringify(next.power) !== JSON.stringify(this.snapshot.power);
+            const changed = !this.networkConnected || pencilSetupActive(next.pencilSetup) !== pencilSetupActive(this.snapshot.pencilSetup) || next.connected !== this.snapshot.connected || next.connecting !== this.snapshot.connecting || next.jobId !== this.snapshot.jobId || next.status !== this.snapshot.status || next.canAdjustPen !== this.snapshot.canAdjustPen || next.motorsOn !== this.snapshot.motorsOn || next.origin !== this.snapshot.origin || next.error !== this.snapshot.error || JSON.stringify(next.power) !== JSON.stringify(this.snapshot.power);
             if (!next.signal) this.invalidatePenConfirmation();
             this.networkConnected = true; this.snapshot = next; if (changed) this.onConnectionChange();
             if (next.position && freshPosition) this.onPosition?.(next.position);

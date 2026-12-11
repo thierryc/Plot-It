@@ -46,8 +46,10 @@ final class NativeClient {
         let data = try JSONSerialization.data(withJSONObject: ["id": id, "action": action, "params": params]) + Data([10])
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
+            let longMove = action == "return_origin" || (action == "paper_loading_position" && params["operation"] as? String == "move")
+            let timeout: Duration = longMove ? .seconds(1510) : .seconds(35)
             timeouts[id] = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(35))
+                try? await Task.sleep(for: timeout)
                 guard !Task.isCancelled, let self else { return }
                 self.timeouts.removeValue(forKey: id)
                 self.pending.removeValue(forKey: id)?.resume(throwing: CompanionError.message("PlotIt timed out. Check the drawing state before trying again."))

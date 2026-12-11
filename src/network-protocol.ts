@@ -11,6 +11,10 @@ import {initialState} from './model';
 import {motionPlanFromProgram} from './motion-plan';
 import {coreOptions} from './core-settings';
 
+import { validatePencilCommand, type PencilCommand, type PencilPaper, type PencilSetupStatus } from '@thierryc/plotter-core';
+
+import type { PaperArea, PaperPositionCommand } from './paper-loading-position';
+
 export const NETWORK_VERSION = 1;
 export const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 export const DEFAULT_MAX_EVENTS = 100_000;
@@ -26,12 +30,13 @@ export interface NetworkSnapshot {
   motorsOn: boolean; canAdjustPen: boolean; error?: string;
   connectionPolicy?: 'manual' | 'auto'; connectionDesired?: boolean;
   signal?: PlotSignal | null;
+  pencilSetup?: PencilSetupStatus | null;
   power?: PowerStatus; elapsedMs?: number;
   capabilities?:Capabilities|null;checkpoint?:Checkpoint;
 }
-export const CONTROL_ACTIONS = ['start', 'pause', 'resume', 'continue', 'stop', 'cancel', 'pen', 'set-origin', 'return-origin', 'engage', 'release', 'relax', 'invalidate-origin', 'diagnostics', 'check-power', 'connect-ebb', 'disconnect-ebb','home','clear-checkpoint','jog'] as const;
+export const CONTROL_ACTIONS = ['start', 'pause', 'resume', 'continue', 'stop', 'cancel', 'pen', 'set-origin', 'return-origin', 'engage', 'release', 'relax', 'invalidate-origin', 'diagnostics', 'check-power', 'connect-ebb', 'disconnect-ebb','home','clear-checkpoint','jog','pencil-setup'] as const;
 export type ControlAction = typeof CONTROL_ACTIONS[number];
-export interface ControlRequest { version: 1; requestId: string; action: ControlAction | 'claim' | 'release-control' | 'prepare-update' | 'cancel-update'; jobId?: string; percent?: number; settings?: PlotSettings; profile?: PlotSettings['profile'];delta?:Point }
+export interface ControlRequest { version: 1; requestId: string; action: ControlAction | 'claim' | 'release-control' | 'prepare-update' | 'cancel-update' | 'paper-loading-position'; jobId?: string; percent?: number; settings?: PlotSettings; profile?: PlotSettings['profile'];delta?:Point; pencil?: PencilCommand; paper?: PencilPaper; paperPosition?: PaperPositionCommand; paperArea?: PaperArea; keepMotors?: boolean }
 export interface ControlResult { type: 'result'; requestId: string; ok: boolean; error?: string; value?: unknown }
 export const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
 export const terminalStatus = (status: string) => ['finished', 'stopped', 'failed', 'interrupted'].includes(status);
@@ -107,11 +112,30 @@ export function validateJob(value: unknown, limits: { maxEvents?: number } = {})
   if (p.pens !== undefined) requireValue(Array.isArray(p.pens) && p.pens.length <= p.passes.length + 1000 && p.pens.every(pen => pen && /^#[a-fA-F0-9]{6}$/.test(pen.color) && typeof pen.name === 'string' && pen.name.length <= 256 && Array.isArray(pen.sources) && pen.sources.length <= 1000 && pen.sources.every(source => typeof source === 'string' && source.length <= 256) && typeof pen.included === 'boolean'), 'Invalid pen metadata');
   return job;
 }
-export function validateControl(value: unknown, options: { allowUpdateReservation?: boolean } = {}): ControlRequest {
+export function validateControl(value: unknown, options: { allowUpdateReservation?: boolean; allowLocalSetup?: boolean } = {}): ControlRequest {
   requireValue(value && typeof value === 'object', 'Invalid control request'); const request = value as ControlRequest;
   requireValue(request.version === 1 && isId(request.requestId), 'Invalid control version or ID');
-  requireValue([...CONTROL_ACTIONS, 'claim', 'release-control', ...(options.allowUpdateReservation ? ['prepare-update', 'cancel-update'] : [])].includes(request.action), 'Unsupported control');
-  if (request.action === 'start') requireValue(isId(request.jobId), 'Invalid job ID');
+  requireValue([...CONTROL_ACTIONS, 'claim', 'release-control', ...(options.allowUpdateReservation ? ['prepare-update', 'cancel-update'] : []), ...(options.allowLocalSetup ? ['paper-loading-position'] : [])].includes(request.action), 'Unsupported control');
+  if (request.action === 'paper-loading-position') {
+    validateSettings(request.settings);
+    const area = request.paperArea, command = request.paperPosition;
+    requireValue(area && number(area.width, 1, 1000) && number(area.height, 1, 1000), 'Invalid paper area');
+    requireValue(command && (command.action === 'read' ||
+      command.action === 'jog' && point(command.delta) && Math.hypot(command.delta.x, command.delta.y) <= 25 ||
+      command.action === 'move' && point(command.destination)), 'Invalid paper position command');
+    if (command.action !== 'read') requireValue(command.confirmedPosition === undefined ||
+      point(command.confirmedPosition), 'Invalid paper position confirmation');
+  }
+  if (request.action === 'pencil-setup' && validatePencilCommand(request.pencil).action === 'start') {
+    validateSettings(request.settings);
+    requireValue(request.paper && number(request.paper.width, 1, 1000) &&
+      number(request.paper.height, 1, 1000) && number(request.paper.margin, 0, 1000), 'Invalid pencil setup paper');
+  }
+  if (request.action === 'start') {
+    requireValue(isId(request.jobId), 'Invalid job ID');
+    requireValue(request.keepMotors === undefined || options.allowLocalSetup && typeof request.keepMotors === 'boolean',
+      'Only local setup can retain the origin after a drawing');
+  }
   if (request.action === 'pen') requireValue(number(request.percent, 0, 100), 'Invalid pen height');
   if (request.action === 'pen' && request.settings !== undefined) validateSettings(request.settings);
   if (request.action === 'disconnect-ebb') validateSettings(request.settings);

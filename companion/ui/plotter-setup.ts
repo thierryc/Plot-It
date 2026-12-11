@@ -1,3 +1,5 @@
+import { PencilSetupPanel } from '../../src/ui/pencil-setup';
+import { pencilSetupActive, type PencilSetupStatus } from '@thierryc/plotter-core';
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import type { MachineConfig } from "../common";
 
@@ -9,7 +11,7 @@ interface SetupStatus {
   machineProfiles: { id: string; name: string }[];
   paperPresets: { name: string; width: number; height: number }[];
   devices: { path: string; manufacturer?: string; vendorId?: string; productId?: string }[];
-  runner: { connected: boolean; status: string; origin: string; firmware?: string } | null;
+  runner: { connected: boolean; status: string; origin: string; firmware?: string; pencilSetup?: PencilSetupStatus | null } | null;
 }
 interface SetupResult { isError?: boolean; structuredContent?: unknown; content?: { type: string; text?: string }[] }
 const app = new App({ name: "PlotIt plotter setup", version: "1.0.0" });
@@ -21,7 +23,19 @@ let state: SetupStatus | undefined, baseDigest = "", dirty = false, busy = false
 let customSize = { width: 210, height: 297 };
 let timer: ReturnType<typeof setTimeout> | undefined;
 const numeric = ["rotation", "widthMm", "heightMm", "penUp", "penDown", "speed", "travelSpeed"] as const;
-const idle = () => !state?.runner || ["idle", "pending", "finished", "stopped", "failed", "interrupted"].includes(state.runner.status);
+const idle = () => !state?.runner || !pencilSetupActive(state.runner.pencilSetup) && ["idle", "pending", "finished", "stopped", "failed", "interrupted"].includes(state.runner.status);
+const pencilPanel = new PencilSetupPanel(get("pencil-setup"), async command => {
+  const result = await app.callServerTool({
+    name: "pencil_setup", arguments: { command, ...(command.action === "start" ? { expectedConfigDigest: state?.configDigest } : {}) },
+  }, { timeout: 2000 });
+  if (result.isError) throw new Error(result.content?.find(c => c.type === "text")?.text || "Pencil Setup failed.");
+  const { pencilSetup } = result.structuredContent as { pencilSetup: PencilSetupStatus | null };
+  if (state?.runner && (pencilSetup || state.runner.pencilSetup?.id === command.id)) {
+    state.runner.pencilSetup = pencilSetup;
+    render();
+  }
+  return pencilSetup;
+});
 function message(id: "notice" | "error", text = "") { get(id).textContent = text; get(id).hidden = !text; }
 function choices(element: HTMLSelectElement, values: { value: string; text: string }[], selected: string) {
   element.replaceChildren(...values.map(value => { const option = document.createElement("option"); option.value = value.value; option.textContent = value.text; return option; }));
@@ -75,7 +89,8 @@ function render() {
   get("connected").textContent = usb ? `USB connected${state.runner?.firmware ? " · " + state.runner.firmware : ""}` : "Connect USB";
   get("origin-ready").dataset.done = String(origin);
   get("origin-ready").textContent = origin ? "Drawing origin established" : "Set drawing origin";
-  get("connection").textContent = !state.nativeSessionActive ? "Open the Mac companion" : !idle() ? "Drawing in progress" : usb ? "Plotter connected" : "Companion connected";
+  pencilPanel.setReady(canSetup && origin && state.configured && !dirty && !conflict);
+  get("connection").textContent = !state.nativeSessionActive ? "Open the Mac companion" : pencilSetupActive(state.runner?.pencilSetup) ? "Pencil Setup in progress" : !idle() ? "Drawing in progress" : usb ? "Plotter connected" : "Companion connected";
   const count = state.devices.filter(d => d.vendorId?.toLowerCase() === "04d8" && d.productId?.toLowerCase() === "fd92").length;
   get("device-help").textContent = count === 1 ? "One compatible EBB plotter detected." : count > 1 ? "Multiple EBB plotters detected. Choose the USB device to use." : "No EBB plotter detected. Connect USB, then refresh devices.";
   get("control").textContent = state.armed ? "Ready · agents can start drawings when requested." : state.controlBlocker ?? "Waiting for the plotter to be ready.";
@@ -139,6 +154,6 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) void
 app.ontoolresult = result => { if (disposed) return; try { consume(result); schedule(); } catch (e) { message("error", e instanceof Error ? e.message : "Unable to load setup."); } };
 const theme = (ctx: ReturnType<typeof app.getHostContext>) => { if (ctx?.theme) applyDocumentTheme(ctx.theme); if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables); };
 app.onhostcontextchanged = theme;
-app.onteardown = async () => { disposed = true; clearTimeout(timer); return {}; };
+app.onteardown = async () => { pencilPanel.destroy(); disposed = true; clearTimeout(timer); return {}; };
 window.addEventListener("pagehide", () => { disposed = true; clearTimeout(timer); });
 void app.connect().then(() => { connected = true; theme(app.getHostContext()); schedule(); }).catch(e => message("error", `This client could not connect the setup card. Ask your agent to use the setup tools instead. ${e instanceof Error ? e.message : ""}`));

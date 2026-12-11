@@ -137,8 +137,9 @@ export class Feeder {
     if(!continuous)this.invalidatePen();
     return continuous;
   }
-  async pen(target:number,pen:PenSettings,profile:MachineProfile,minimumMs=0,reload=false,semanticUp?:boolean,emergency=false):Promise<void> {
+  async pen(target:number,pen:PenSettings,profile:MachineProfile,minimumMs=0,reload=false,semanticUp?:boolean,emergency=false,shouldIssue?:()=>boolean):Promise<void> {
     await this.drain(10000,emergency);
+    if(shouldIssue&&!shouldIssue())return;
     this.syncSetup();
     this.useServo(profile);
     const up=semanticUp??target===pen.up;
@@ -174,6 +175,7 @@ export class Feeder {
     const requestedTimeout=pen.servoTimeoutMs??60000;
     const powerTimeout=this.servoHeld||requestedTimeout===0?0:Math.max(requestedTimeout,duration+transition.refreshMs);
     if(profile.servoKind!=='brushless'){if(powerTimeout>65535)throw new PlotterError('invalid-plan','Pen transition exceeds the finite servo power horizon.');await this.setting(`SR,${powerTimeout},1`,this.pulse!==null&&this.servoPowerUntil===Infinity);}
+    if(shouldIssue&&!shouldIssue())return;
     const totalDuration=initializationMs+duration;
     if(minimumMs>0&&totalDuration>minimumMs)this.onTimingExtension({minimumMs,durationMs:totalDuration,extensionMs:totalDuration-minimumMs});
     this.assertSetup(generation);

@@ -29,24 +29,63 @@ final class UISnapshotTests: XCTestCase {
         try capture(SetupWindow(model: model), name: "setup-custom", size: NSSize(width: 746, height: 680))
         try capture(SetupWindow(model: model), name: "setup-dark", size: NSSize(width: 746, height: 680), colorScheme: .dark)
         model.status?.configured = true
-        model.status?.armed = true
-        model.status?.controlBlocker = nil
+        model.status?.armed = false
+        model.status?.controlBlocker = "Connect your plotter."
+        model.status?.config.profile = "xylodraw"
+        model.setupHasChanges = false
+        model.devices = [Device(path: "/dev/cu.plotit-preview", manufacturer: "EBB", vendorId: "04d8", productId: "fd92")]
+        try capture(SetupWindow(model: model, initialStep: 0), name: "setup-disconnected", size: NSSize(width: 746, height: 680), activeControls: true)
+        try capture(SetupWindow(model: model, initialStep: 0), name: "setup-disconnected-dark", size: NSSize(width: 746, height: 680), colorScheme: .dark, activeControls: true)
+        model.connectionChanging = true
+        try capture(SetupWindow(model: model, initialStep: 0), name: "setup-connecting-dark", size: NSSize(width: 746, height: 680), colorScheme: .dark, activeControls: true)
+        model.connectionChanging = false
         let preview = ProcessInfo.processInfo.environment["PLOTIT_PREVIEW_PATH"]
         model.status?.lastJob = Job(id: "snapshot", status: "finished", previewPath: preview, durationMs: 518962)
         try capture(MenuPanel(model: model), name: "menu-disconnected", size: NSSize(width: 336, height: 0))
-        model.status?.runner = RunnerSnapshot(connected: true, status: "idle", origin: "explicit")
+        model.status?.runner = RunnerSnapshot(connected: true, firmware: "3.1.7", status: "idle", origin: "unset")
+        model.status?.armed = false
+        try capture(SetupWindow(model: model, initialStep: 0), name: "setup-origin-required-dark", size: NSSize(width: 746, height: 680), colorScheme: .dark, activeControls: true)
+        model.status?.runner?.origin = "explicit"
+        model.status?.runner?.motorsOn = true
+        model.status?.armed = true
+        model.status?.controlBlocker = nil
+        model.status?.configDigest = "preview"
+        model.status?.paperLoadingPosition = PaperLoadingPosition(x: 204, y: 6)
+        try capture(PaperLoadingSetup(model: model), name: "setup-paper-loading-position", size: NSSize(width: 410, height: 264), activeControls: true)
+        try capture(SetupWindow(model: model, initialStep: 0), name: "setup-connected", size: NSSize(width: 746, height: 680))
+        try capture(SetupWindow(model: model, initialStep: 0), name: "setup-connected-dark", size: NSSize(width: 746, height: 680), colorScheme: .dark, activeControls: true)
+        let editor = MachineEditor()
+        let savedStatus = try XCTUnwrap(model.status)
+        editor.receive(savedStatus)
+        editor.slidePenHeight(.up, value: 29.42)
+        editor.slidePenHeight(.down, value: 51.68)
+        let machine = MachineSetup(model: model, editor: editor).padding(16)
+        try capture(machine, name: "setup-editable-pen-heights", size: NSSize(width: 500, height: 1050), activeControls: true)
+        editor.receive(savedStatus, force: true)
+        editor.pencilReading = PencilHeightReading(height: 55.5, configDigest: "preview")
+        let pencil = PencilSetupControls(model: model, editor: editor, readiness: "")
+            .padding(20)
+        try capture(pencil, name: "pencil-reading", size: NSSize(width: 520, height: 260))
+        try capture(pencil, name: "pencil-reading-dark", size: NSSize(width: 520, height: 260), colorScheme: .dark)
+        editor.pencilAdvance = PencilCornerAdvance(corner: .topRight, started: .now - .seconds(2))
+        try capture(pencil, name: "pencil-auto-next", size: NSSize(width: 520, height: 300))
         try capture(MenuPanel(model: model), name: "menu-connected", size: NSSize(width: 336, height: 0))
         try capture(MenuPanel(model: model), name: "menu-connected-dark", size: NSSize(width: 336, height: 0), colorScheme: .dark)
+        model.status?.runner?.motorsOn = false
+        model.status?.runner?.origin = "unset"
+        model.status?.armed = false
+        try capture(MenuPanel(model: model), name: "menu-motors-released", size: NSSize(width: 336, height: 0))
         model.status?.lastJob = Job(id: "snapshot", status: "running", previewPath: preview, durationMs: 120000)
         model.status?.runner = RunnerSnapshot(connected: true, jobId: "snapshot", status: "running", origin: "explicit", elapsedMs: 30000, progress: ProgressSnapshot(completed: 45, total: 100))
         try capture(MenuPanel(model: model), name: "menu-running", size: NSSize(width: 336, height: 0))
         try capture(MenuPanel(model: model), name: "menu-running-dark", size: NSSize(width: 336, height: 0), colorScheme: .dark)
     }
     @MainActor
-    private func capture<Content: View>(_ content: Content, name: String, size: NSSize, colorScheme: ColorScheme = .light) throws {
+    private func capture<Content: View>(_ content: Content, name: String, size: NSSize,
+                                        colorScheme: ColorScheme = .light, activeControls: Bool = false) throws {
         let screenCapture = ProcessInfo.processInfo.environment["PLOTIT_SCREENSHOT_HELPER"] != nil
         let view = NSHostingView(rootView: content.environment(\.colorScheme, colorScheme)
-            .transformEnvironment(\.controlActiveState) { if screenCapture { $0 = .active } }
+            .transformEnvironment(\.appearsActive) { if activeControls || screenCapture { $0 = true } }
             .background(colorScheme == .dark ? Color.black : Color.white))
         let size = NSSize(width: size.width, height: size.height == 0 ? ceil(view.fittingSize.height) : size.height)
         let window = CaptureWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)

@@ -1,4 +1,4 @@
-import {PlotterSession,Origin,type Clock,type MachineProfile,type Observer,type PenSettings,type ExecutablePlan,type PlotOptions,type Firmware} from '@thierryc/plotter-core';
+import {PlotterSession,Origin,type Clock,type MachineProfile,type Observer,type PenSettings,type ExecutablePlan,type PlotOptions,type Firmware,type PencilCommand,type PencilPaper,type PencilSetupStatus} from '@thierryc/plotter-core';
 import type {SerialPortLike} from './plotter-core';
 import {executionPages,metadataPages,planHeader,PlanPageReceiver} from './execution-pages';
 import {closeTransferredPort} from './serial-port-close';
@@ -6,12 +6,14 @@ import {closeTransferredPort} from './serial-port-close';
 export class WorkerSession extends PlotterSession {
  private terminated=false;private transferCancelled=false;private pauseAfterTransfer=false;private transferring=false;private worker:Worker;private pending=new Map<number,{resolve:(value:any)=>void;reject:(error:Error)=>void}>();private nextId=0;private clientObservers=new Set<Observer>();private isConnected=false;private adjustable=false;private elapsed=0;private elapsedAt=performance.now();private configError:Error|null=null;
  override readonly origin:Origin;
+ private pencilStatus: PencilSetupStatus | null = null;
+ override get pencilSetup(){return this.isConnected ? this.pencilStatus : null;}
  private constructor(private port:SerialPortLike,clock:Clock,profile:MachineProfile){
   super({read:async()=>null,write:async()=>{},close:async()=>{}},clock,profile);
   this.worker=new Worker(new URL('./execution.worker.ts',import.meta.url),{type:'module'});
   const invalidate=()=>{void this.request('invalidate',{}).catch(error=>{this.configError=error;});};
   this.origin=new class extends Origin{override invalidate(){super.invalidate();invalidate();}}();
-  this.worker.onmessage=event=>{const data=event.data,s=data.snapshot;if(s){this.firmware=s.firmware;this.state=s.state;this.busy=s.busy||this.transferring;this.isConnected=s.connected;this.adjustable=s.canAdjustPen;this.power=s.power;this.elapsed=s.elapsedMs;this.elapsedAt=performance.now();this.profile=s.profile;Object.assign(this.origin,s.origin);}
+  this.worker.onmessage=event=>{const data=event.data,s=data.snapshot;if(s){this.firmware=s.firmware;this.state=s.state;this.busy=s.busy||this.transferring;this.isConnected=s.connected;this.adjustable=s.canAdjustPen;this.power=s.power;this.elapsed=s.elapsedMs;this.elapsedAt=performance.now();this.profile=s.profile;this.pencilStatus=s.pencilSetup??null;Object.assign(this.origin,s.origin);}
    if(data.type==='events'){try{for(const e of [...data.events,{kind:'telemetry',timeMs:performance.now(),droppedDiagnostics:data.droppedDiagnostics??0}])for(const observer of this.clientObservers){try{const result=observer(e);if(result)void result.catch(()=>{});}catch{}}}finally{this.worker.postMessage({action:'events-ack'});}}
    if(data.type==='result'){const pending=this.pending.get(data.id);if(!pending)return;this.pending.delete(data.id);if(data.error)pending.reject(new Error(data.error));else pending.resolve(data.value);}
   };
@@ -51,6 +53,11 @@ export class WorkerSession extends PlotterSession {
  override async run(plan:ExecutablePlan){await this.transferPlan(plan);this.busy=true;const running=this.request('run');if(this.pauseAfterTransfer)this.pause();return running;}
  override async disconnect(){this.transferCancelled=true;await this.request('disconnect');this.terminated=true;for(const pending of this.pending.values())pending.reject(new Error('Execution worker is closed.'));this.pending.clear();this.worker.terminate();await closeTransferredPort(this.port);}
  override async lostConnection(){this.transferCancelled=true;await this.request('lostConnection').catch(()=>{});for(const pending of this.pending.values())pending.reject(new Error('The plotter disconnected.'));this.pending.clear();this.terminated=true;this.worker.terminate();await closeTransferredPort(this.port).catch(()=>{});this.isConnected=false;}
+ override async controlPencilSetup(command:PencilCommand,paper?:PencilPaper,options?:PlotOptions){
+  if(command.action==='start'&&this.transferring)throw new Error('Wait until the plotter is idle.');
+  return this.request('pencilSetup',{command,paper,options});
+ }
+ override async finishPencilSetup(){await this.request('finishPencilSetup');}
  override async setPen(percent:number){await this.request('setPen',{percent});}
  override async setOrigin(profile=this.profile,source:'automatic'|'explicit'='explicit'){await this.request('setOrigin',{profile,source});}
  override async engage(){await this.request('engage');}override async release(){await this.request('release');}

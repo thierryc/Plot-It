@@ -3,7 +3,7 @@ import {executionPages,metadataPages,planHeader,PlanPageReceiver} from './execut
 import {ExecutionTelemetry} from './execution-telemetry';
 import {browserClock} from '@thierryc/plotter-core/browser';
 let session:PlotterSession|null=null,sequence:JobSequence|null=null,reader:ReadableStreamDefaultReader<Uint8Array>|null=null,writer:WritableStreamDefaultWriter<Uint8Array>|null=null;
-const snapshot=()=>session?{firmware:session.firmware,state:session.state,busy:session.busy||!!sequence?.busy,canAdjustPen:session.canAdjustPen&&(!sequence?.busy||session.busy),connected:session.connected,power:session.power,elapsedMs:sequence?.busy?sequence.elapsedMs:session.elapsedMs,profile:session.profile,origin:{source:session.origin.source,profile:session.origin.profile,steps:session.origin.steps,motorsOn:session.origin.motorsOn,recoveryRequired:session.origin.recoveryRequired}}:null;
+const snapshot=()=>session?{firmware:session.firmware,state:session.state,busy:session.busy||!!sequence?.busy,canAdjustPen:session.canAdjustPen&&(!sequence?.busy||session.busy),connected:session.connected,pencilSetup:session.pencilSetup,power:session.power,elapsedMs:sequence?.busy?sequence.elapsedMs:session.elapsedMs,profile:session.profile,origin:{source:session.origin.source,profile:session.origin.profile,steps:session.origin.steps,motorsOn:session.origin.motorsOn,recoveryRequired:session.origin.recoveryRequired}}:null;
 let pendingSequenceStatus:unknown;
 const telemetry=new ExecutionTelemetry();let timer:ReturnType<typeof setTimeout>|null=null,inFlight=false;
 const flushWaiters:Array<()=>void>=[];
@@ -27,7 +27,7 @@ self.onmessage=async(event:MessageEvent)=>{const {id,action,args}=event.data;
  if(action==='init'){
   reader=(args.readable as ReadableStream<Uint8Array>).getReader();writer=(args.writable as WritableStream<Uint8Array>).getWriter();let closed=false;
   session=new PlotterSession({read:async()=>{const result=await reader!.read();return result.done?null:result.value;},write:bytes=>writer!.write(bytes),close:async()=>{if(closed)return;closed=true;await reader!.cancel().catch(()=>{});reader!.releaseLock();await writer!.close().catch(()=>{});writer!.releaseLock();}},browserClock,args.profile as MachineProfile);
-  session.subscribe(e=>{telemetry.push(e);if(telemetry.length>=200||e.kind==='state'||e.kind==='pen-confirmation')flush();else timer??=setTimeout(flush,20);},{settlementRanges:true});
+  session.subscribe(e=>{telemetry.push(e);if(telemetry.length>=200||e.kind==='state'||e.kind==='pen-confirmation'||e.kind==='pencil-setup')flush();else timer??=setTimeout(flush,20);},{settlementRanges:true});
  }else{
   if(!session)throw new Error('Initialize the execution worker first.');let value:unknown;
   if(action==='connect')value=await session.connect();
@@ -44,6 +44,11 @@ self.onmessage=async(event:MessageEvent)=>{const {id,action,args}=event.data;
    if(!prepared)throw new Error('Transfer the complete executable before starting a sequence.');const original=prepared;prepared=null;
    sequence=new JobSequence(session,browserClock);sequence.onProgram=(plan,copy,segment)=>sendProgram(plan,original,copy,segment);sequence.onStatus=status=>{pendingSequenceStatus=status;flush();};try{value=await sequence.run([{id:'drawing',plan:original}],args.repeat,args.repeat.varyClosedStarts?copy=>[{id:'drawing',plan:variedCopy(args.source.paths,args.source.options,copy,args.repeat.seed,args.source.layers,args.source.offsetMm)}]:undefined);}finally{sequence=null;}
   }
+  else if(action==='pencilSetup'){
+   if(args.command.action==='start'&&(sequence?.busy||prepared))throw new Error('Wait until the plotter is idle.');
+   value=await session.controlPencilSetup(args.command,args.paper,args.options);
+  }
+  else if(action==='finishPencilSetup')await session.finishPencilSetup();
   else if(action==='setPen')await session.setPen(args.percent);
   else if(action==='setOrigin')await session.setOrigin(args.profile,args.source);
   else if(action==='engage')await session.engage();else if(action==='release')await session.release();

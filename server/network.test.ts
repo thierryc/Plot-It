@@ -82,6 +82,31 @@ async function wait(check: () => boolean) {
 }
 
 describe('isolated runner and API', () => {
+  it('streams Pencil Setup over the control socket and lifts when the owner releases it', async () => {
+    const dir = await mkdtemp('/tmp/pi-pencil-network-');
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    const fixture = fakeTransport();
+    const core = new PlotterCore(fixture.transport);
+    const runner = await startRunner({ directory: dir, socketDirectory: dir, core, connectionPolicy: 'auto' });
+    cleanup.push(() => runner.close());
+    const api = await startApi({ directory: dir, socketDirectory: dir, port: 0, allowLoopback: true });
+    cleanup.push(() => api.close());
+    const client = await connect(api.url);
+    const settings = initialState.settings;
+    const pencil = { action: 'start', id: randomUUID(), corner: 'top-right' };
+    const params = { pencil, settings, paper: { width: 120, height: 150, margin: 5 } };
+    expect((await client.request('pencil-setup', params)).ok).toBe(false);
+    await client.request('claim');
+    expect((await client.request('set-origin', { profile: settings.profile, settings })).ok).toBe(true);
+    expect((await client.request('pencil-setup', params)).value).toMatchObject({ id: pencil.id, phase: 'positioning' });
+    expect((await client.request('pencil-setup', { pencil: { ...pencil, action: 'input', down: false, raises: 0, sequence: 1 } })).ok).toBe(true);
+    await wait(() => runner.snapshot().pencilSetup?.height === settings.penUp);
+    expect((await client.request('release-control')).ok).toBe(true);
+    await wait(() => runner.snapshot().pencilSetup?.phase === 'stopped');
+    expect(runner.snapshot().pencilSetup).toMatchObject({ height: settings.penUp });
+    expect(core.active).toBe(false);
+  });
+
   it('exports supply/elapsed telemetry and executes raised bounds through the owned network controls', async () => {
     const dir=await mkdtemp(join(tmpdir(),'plot-bounds-power-')); cleanup.push(()=>rm(dir,{recursive:true,force:true}));
     let supply='0300';

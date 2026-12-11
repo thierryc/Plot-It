@@ -1,0 +1,22 @@
+.dialog {
+  max-width: min(28rem, calc(100% - 2rem));
+  padding: 1.25rem;
+  border: 1px solid currentColor;
+  border-radius: .75rem;
+  background: Canvas;
+  color: CanvasText;
+}
+.dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.dialog h2 { margin: 0 0 .75rem; }
+.dialog button { font: inherit; padding: .35rem .65rem; border-radius: .4rem; }
+.dialog :global(.pencil-corners) {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: .5rem;
+  padding: .5rem;
+  border: 1px solid GrayText;
+  border-radius: .5rem;
+}
+.dialog button[aria-pressed="true"] { background: Highlight; color: HighlightText; }
+.dialog [data-pencil-height] { font-variant-numeric: tabular-nums; }
+.dialog :global(.pencil-actions) { display: flex; gap: .5rem; margin-bottom: .5rem; }

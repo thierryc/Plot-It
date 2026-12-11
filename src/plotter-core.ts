@@ -1,5 +1,6 @@
+import {pencilSetupActive,type PencilCommand,type PencilPaper} from '@thierryc/plotter-core';
 import {assertHardwareProfile} from './machine-profiles';
-import {PlotterSession,JobSequence,CheckpointIndex,capabilities,digest,variedCopy,type ByteTransport,type Clock,type SessionEvent,type ExecutablePlan,type Checkpoint} from '@thierryc/plotter-core';
+import {PlotterSession,JobSequence,CheckpointIndex,capabilities,digest,fromNative,toNative,variedCopy,type ByteTransport,type Clock,type SessionEvent,type ExecutablePlan,type Checkpoint} from '@thierryc/plotter-core';
 import {initialState,type PlotSettings,type Point} from './model';
 import {motionPlanFromProgram,type MotionPlan} from './motion-plan';
 import {coreOptions} from './core-settings';
@@ -7,6 +8,7 @@ import {executionFromEditor} from './plotter-adapter';
 import {eventSignal,indexPenCounts,type PlotSignal,type PenCounts} from './plot-signals';
 import type {PenSettings} from './pen-control';
 import {parsePowerStatus,unavailablePower,type PowerStatus} from './ebb-power';
+import {paperLoadingLimits,paperPositionRequiresConfirmation,validPaperPosition,type PaperArea,type PaperPositionCommand,type PaperPositionResult} from './paper-loading-position';
 
 export interface SerialPortInfo {usbVendorId?:number;usbProductId?:number}
 export interface SerialPortLike {
@@ -29,6 +31,7 @@ export class PlotterCore {
   private sequence:JobSequence|null=null;
   private checkpointIndex:CheckpointIndex|null=null;private checkpointLayers:string[]=[];
   private sequenceRunning=false;
+  private pencilActive=false;
   private needsRecovery=false;private sequenceElapsed:number|null=null;
   private serialId=0;private recordId=0;private pen:number|null=null;private lastElapsed=0;private label='';private clock:Clock;
   onConnectionChange:()=>void=()=>{};onProgress:(p:PlotProgress)=>void=()=>{};onPosition:((p:Point)=>void)|null=null;onSignal:(s:PlotSignal)=>void=()=>{};
@@ -38,6 +41,7 @@ export class PlotterCore {
   }
   get supported():boolean{return this.transport.supported;}get connected():boolean{return !!this.session?.connected;}get connecting():boolean{return this.connectingNow;}
   get active():boolean{return this.sequenceRunning||!!this.sequence?.busy||(this.session?.busy??false);}get canAdjustPen():boolean{return this.sequence?.busy&&!this.session?.busy?false:this.session?.canAdjustPen??(this.connected&&!this.active);}
+  get pencilSetup(){return this.session?.pencilSetup??null;}
   get motionCapabilities(){return this.session?.firmware?capabilities(this.session.firmware):null;}
   get firmwareLabel():string|null{return this.connected?this.session?.firmware?.version??null:null;}
   get progress():PlotProgress{return {...this.view};}get executionSignal():PlotSignal|null{return this.signal?structuredClone(this.signal):null;}
@@ -59,7 +63,14 @@ export class PlotterCore {
     if(this.signal&&this.signal.penState!=='unknown'){this.signal={...this.signal,penState:'unknown'};this.onSignal({...this.signal});}
   }
   private observe=(event:SessionEvent):void=>{
-    if(event.kind==='telemetry'){if(this.job)this.job.droppedWorkerDiagnostics=event.droppedDiagnostics??0;}
+    if(event.kind==='pencil-setup'){
+      const active = pencilSetupActive(this.pencilSetup);
+      if (active !== this.pencilActive) {
+        this.pencilActive = active;
+        this.onConnectionChange();
+      }
+    }
+    else if(event.kind==='telemetry'){if(this.job)this.job.droppedWorkerDiagnostics=event.droppedDiagnostics??0;}
     else if(event.kind==='pen-confirmation'&&event.penConfirmation){
       const {penState,penHeight}=event.penConfirmation;
       this.confirmedPenDown=penState==='unknown'?undefined:penState==='down';
@@ -111,6 +122,62 @@ export class PlotterCore {
     }catch(error){await this.session?.lostConnection();this.port=null;throw error;}finally{this.connectingNow=false;this.onConnectionChange();}
   }
   async disconnect():Promise<void>{if(this.connectingNow)throw new Error('Wait until the plotter is idle before disconnecting.');if(this.session?.connected)await this.session.disconnect();this.lastElapsed=this.elapsedMs;this.session=null;this.port=null;this.onConnectionChange();}
+  async controlPencilSetup(command:PencilCommand,paper?:PencilPaper,settings?:PlotSettings){
+    if(command.action==='start'&&this.active)throw new Error('Wait until the plotter is idle.');
+    return this.device().controlPencilSetup(command,paper,settings?coreOptions(settings):undefined);
+  }
+  async finishPencilSetup(){await this.session?.finishPencilSetup();}
+  async paperLoadingPosition(command: PaperPositionCommand, paper: PaperArea, settings: PlotSettings): Promise<PaperPositionResult> {
+    if (this.active) throw new Error('Wait until the plotter is idle.');
+    const session = this.device();
+    const options = coreOptions({ ...settings, motionFirmware: this.firmwareLabel ?? settings.motionFirmware });
+    session.origin.require(options.profile);
+    this.configurePen(settings);
+    const limits = paperLoadingLimits(options.profile, paper);
+    const tolerance = 1 / options.profile.stepsPerMm;
+    const observedPosition = async () => {
+      try {
+        await session.waitUntilIdle();
+        const observed = await session.observedPosition();
+        const expected = fromNative(session.origin.steps, options.profile);
+        if (observed.x !== expected.x || observed.y !== expected.y)
+          throw new Error('The controller position changed. Set the drawing origin again.');
+        return observed;
+      } catch (error) {
+        session.origin.invalidate();
+        throw error;
+      }
+    };
+    const position = await observedPosition();
+    if (!validPaperPosition(position, limits, tolerance))
+      throw new Error('The carriage is outside the loading area. Return to the drawing origin first.');
+    if (command.action === 'read') return { position };
+    let destination: Point;
+    if (command.action === 'jog') {
+      // Snap each edge inward so rounding the controller steps stays in the travel area.
+      const scale = options.profile.stepsPerMm;
+      const clamp = (value: number, limit: number) => {
+        const edge = Math.floor(limit * scale) / scale;
+        return Math.max(-edge, Math.min(edge, value));
+      };
+      destination = {
+        x: clamp(position.x + command.delta.x, limits.x),
+        y: clamp(position.y + command.delta.y, limits.y),
+      };
+    } else {
+      destination = command.destination;
+      if (!validPaperPosition(destination, limits, tolerance))
+        throw new Error('The saved paper-loading position is outside the current travel area.');
+    }
+    destination = fromNative(toNative(destination, options.profile), options.profile);
+    if (Math.abs(destination.x - position.x) > limits.x + tolerance ||
+        Math.abs(destination.y - position.y) > limits.y + tolerance)
+      throw new Error('This move exceeds the paper-loading travel range. Return to the drawing origin first.');
+    if (paperPositionRequiresConfirmation(destination, command.confirmedPosition))
+      return { confirmation: destination };
+    await session.moveForPaperLoading(destination, options);
+    return { position: await observedPosition() };
+  }
   async jog(delta:Point,settings:PlotSettings):Promise<void>{this.configurePen(settings);await this.device().moveBy(delta,coreOptions(settings));}
   async home():Promise<void>{await this.device().home();this.needsRecovery=false;}
   async firmwareVersion():Promise<string>{return this.device().firmwareVersion();}
@@ -123,7 +190,7 @@ export class PlotterCore {
   async relax():Promise<void>{if(this.active)throw new Error('Wait until the plotter is idle before relaxing it.');await this.device().relax();}
   async returnToOrigin(settings:PlotSettings):Promise<void>{this.configurePen(settings);await this.device().returnToOrigin(coreOptions(settings));}
   pause():void{if(this.sequence?.busy)this.sequence.pause();else this.session?.pause();}resume():void{if(this.sequence?.busy)this.sequence.continue();else this.session?.resume();}stop():void{if(this.sequence?.busy)this.sequence.stop();else this.session?.stop();}cancel():void{if(this.sequence?.busy)this.sequence.cancel();else this.session?.cancel();}
-  async plot(input:MotionPlan):Promise<void>{
+  async plot(input:MotionPlan,lifecycle:{keepMotors?:boolean}={}):Promise<void>{
     assertHardwareProfile(input.settings.profile);
     if(this.active)throw new Error('Wait until the plotter is idle.');
     const {plan,eventIds}=executionFromEditor(input);if(plan.records.length>(this.execution.maxCompiledCommands??1000000))throw new Error('Compiled job exceeds command limit.');
@@ -132,12 +199,26 @@ export class PlotterCore {
     const session=this.device();this.plan=structuredClone(input);this.confirmedPenDown=undefined;this.requestedPenDown=undefined;this.acceptedPenDown=undefined;this.eventIds=eventIds;this.penCounts=indexPenCounts(this.plan);this.view={completed:0,total:input.events.length,state:'plotting'};this.signal=null;
     this.job={protocol:plan.backend==='t3'?'ebb-native-t3-v2':'ebb-native-sm-v1',startedAt:new Date().toISOString(),firmware:this.firmwareLabel,settings:structuredClone(input.settings),estimatedDuration:input.duration,plan:this.plan,executable:this.plan.executable??plan,signals:[],droppedSignals:0,entries:[],droppedEntries:0};
     const repeat={copies:input.settings.copies??1,intervalMs:input.settings.repeatIntervalMs??0,requireContinue:input.settings.repeatRequireContinue??false,varyClosedStarts:input.settings.varyClosedStarts??false,seed:input.settings.pathRandomSeed??1};
-    if(repeat.copies===1){try{await session.run(plan);}catch(error){this.invalidatePenConfirmation();this.view={...this.view,state:'cancelled'};this.onProgress({...this.view});throw error;}return;}
+    if(repeat.copies===1){try{await session.run(plan,lifecycle);}catch(error){this.invalidatePenConfirmation();this.view={...this.view,state:'cancelled'};this.onProgress({...this.view});throw error;}return;}
     const sequence=this.sequence=new JobSequence(session,this.clock);
     const useProgram=(actual:ExecutablePlan,copy:number)=>{this.plan=motionPlanFromProgram(actual,{...input.settings,returnToOrigin:actual.options.returnToOrigin},input.sourcePaths,input.layers);this.eventIds=actual.records.map((_,i)=>i);this.penCounts=indexPenCounts(this.plan);this.checkpointIndex=new CheckpointIndex(actual);let layer='';this.checkpointLayers=actual.records.map(r=>{layer=r.label??layer;return layer;});this.view={...this.view,completed:0,total:actual.records.length};if(this.job){const identity=digest(actual);if(identity!==digest(plan)&&!this.job.variants?.some(v=>v.digest===identity)){this.job.variants??=[];this.job.variants.push({copy,digest:identity,program:structuredClone(actual)});if(this.job.variants.length>2)this.job.variants.shift();}}};
     sequence.onProgram=useProgram;sequence.onStatus=status=>{if(['finished','stopped','cancelled','failed'].includes(status.state))this.sequenceElapsed=status.elapsedMs;const state=status.state==='waiting'?'plotting':status.state==='continue'?'tool-change':status.state==='drawing'?'plotting':status.state==='failed'?'cancelled':status.state as PlotProgress['state'];this.view={...this.view,state,copy:status.copy,copies:status.copies,remainingMs:status.remainingMs,...(status.state==='waiting'?{nextAction:'delay' as const}:status.state==='continue'?{nextAction:'continue' as const}:{nextAction:undefined})};this.onProgress({...this.view});};
     this.sequenceRunning=true;
     const remote=session as PlotterSession & {runSequence?:(plan:ExecutablePlan,repeat:unknown,onStatus:typeof sequence.onStatus,onProgram:typeof sequence.onProgram,source?:unknown)=>Promise<unknown>};
-    try{if(remote.runSequence)await remote.runSequence(plan,repeat,sequence.onStatus,useProgram,{paths:input.sourcePaths,layers:input.layers,options:plan.options,offsetMm:input.settings.startAtMm??0});else await sequence.run([{id:'drawing',plan}],repeat,repeat.varyClosedStarts?copy=>[{id:'drawing',plan:variedCopy(input.sourcePaths??[],plan.options,copy,repeat.seed,input.layers,input.settings.startAtMm??0)}]:undefined);}finally{this.sequence=null;this.sequenceRunning=false;}
+    try {
+      if (remote.runSequence) {
+        await remote.runSequence(plan, repeat, sequence.onStatus, useProgram, {
+          paths: input.sourcePaths, layers: input.layers, options: plan.options, offsetMm: input.settings.startAtMm ?? 0,
+        });
+      } else {
+        const variant = repeat.varyClosedStarts ? (copy: number) => [{ id: 'drawing',
+          plan: variedCopy(input.sourcePaths ?? [], plan.options, copy, repeat.seed, input.layers, input.settings.startAtMm ?? 0),
+        }] : undefined;
+        await sequence.run([{ id: 'drawing', plan }], repeat, variant, lifecycle);
+      }
+    } finally {
+      this.sequence = null;
+      this.sequenceRunning = false;
+    }
   }
 }

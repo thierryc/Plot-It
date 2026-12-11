@@ -15,6 +15,32 @@ struct Machine: Codable, Equatable {
     static let profiles: [(String, String)] = [("axidraw", "AxiDraw A4"), ("axidraw-a3", "AxiDraw A3"), ("xylodraw", "XyloDraw"), ("nextdraw-8511", "NextDraw 8511"), ("nextdraw-1117", "NextDraw 1117"), ("nextdraw-2234", "NextDraw 2234")]
     var displayName: String { Self.profiles.first { $0.0 == profile }?.1 ?? profile }
 }
+enum PenHeight: CaseIterable {
+    case up, down
+
+    var title: String {
+        switch self {
+        case .up: "Pen up"
+        case .down: "Pen down"
+        }
+    }
+
+    var keyPath: WritableKeyPath<Machine, Double> {
+        switch self {
+        case .up: \Machine.penUp
+        case .down: \Machine.penDown
+        }
+    }
+
+    static func parse(_ text: String, locale: Locale = .current) -> Double? {
+        var number = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if number.hasSuffix("%") { number.removeLast() }
+        let scanner = Scanner(string: number.trimmingCharacters(in: .whitespaces))
+        scanner.locale = locale
+        guard let value = scanner.scanDouble(), scanner.isAtEnd, value.isFinite, (0...100).contains(value) else { return nil }
+        return value
+    }
+}
 struct PaperPreset: Decodable, Equatable, Identifiable {
     let name: String
     let width: Double
@@ -39,6 +65,25 @@ struct RunnerSnapshot: Decodable, Equatable {
     var error: String?
     var elapsedMs: Double?
     var progress: ProgressSnapshot?
+    var pencilSetup: PencilSetupStatus? = nil
+    var motorsOn: Bool? = nil
+}
+struct PencilSetupStatus: Decodable, Equatable {
+    var phase: String
+    var height: Double?
+    var recordedHeight: Double? = nil
+    var error: String?
+    var active: Bool { phase != "stopped" && phase != "failed" }
+    var description: String {
+        switch phase {
+        case "positioning": "Moving with pencil raised"
+        case "hovering": "Tracing the hover rectangle"
+        case "spiral": "Tracing the spiral"
+        case "stopping": "Stopping and lifting"
+        case "stopped": "Stopped"
+        default: "Setup interrupted"
+        }
+    }
 }
 struct ProgressSnapshot: Decodable, Equatable {
     var completed: Double?
@@ -59,6 +104,16 @@ struct Job: Decodable, Equatable {
     var error: String?
 }
 struct ConnectedAgent: Decodable, Identifiable, Equatable { var id: String; var name: String }
+struct PaperLoadingPosition: Decodable, Equatable {
+    let x: Double
+    let y: Double
+
+    var coordinates: String {
+        let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...2))
+        return "X \(x.formatted(format)) · Y \(y.formatted(format)) mm"
+    }
+}
+
 struct CompanionStatus: Decodable, Equatable {
     var version: String
     var configured: Bool
@@ -71,7 +126,12 @@ struct CompanionStatus: Decodable, Equatable {
     var paperPresets: [PaperPreset]?
     var controlBlocker: String?
     var configDigest: String?
-    var active: Bool { guard let runner else { return false }; return !["idle", "pending", "finished", "stopped", "failed", "interrupted"].contains(runner.status) }
+    var paperLoadingPosition: PaperLoadingPosition? = nil
+    var drawingActive: Bool {
+        guard let runner else { return false }
+        return !["idle", "pending", "finished", "stopped", "failed", "interrupted"].contains(runner.status)
+    }
+    var active: Bool { drawingActive || runner?.pencilSetup?.active == true }
     var ready: Bool { configured && runner?.connected == true && ["automatic", "explicit"].contains(runner?.origin ?? "unset") }
 }
 struct AgentInstallation: Decodable, Identifiable, Equatable {

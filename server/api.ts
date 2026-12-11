@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { readFile, stat } from 'node:fs/promises';
@@ -82,6 +83,14 @@ export async function startApi(options: ApiOptions) {
     alive.add(ws); ws.on('pong', () => alive.add(ws)); ws.on('error', () => undefined);
     if (runner.snapshot) send(ws, { type: 'snapshot', snapshot: runner.snapshot }); ownership();
     let inFlight = 0;
+    let pencilId: string | undefined;
+    const stopPencil = () => {
+      if (!pencilId) return;
+      const id = pencilId;
+      pencilId = undefined;
+      void runner.request({ version: 1, requestId: randomUUID(), action: 'pencil-setup', pencil: { action: 'stop', id } })
+        .catch(() => undefined);
+    };
     const replies = new Map<string, { fingerprint: string; promise: Promise<unknown> }>();
     ws.on('message', (data, binary) => {
       if (binary || ++inFlight > 16) { ws.terminate(); return; }
@@ -96,9 +105,16 @@ export async function startApi(options: ApiOptions) {
           if (!entry) {
             const promise = (async () => {
               if (request.action === 'claim') { if (owner && owner !== ws) throw new Error('Another browser controls the plotter'); owner = ws; ownership(); return { type: 'result', requestId, ok: true }; }
-              if (request.action === 'release-control') { if (owner === ws) owner = null; ownership(); return { type: 'result', requestId, ok: true }; }
+              if (request.action === 'release-control') { if (owner === ws) { owner = null; stopPencil(); } ownership(); return { type: 'result', requestId, ok: true }; }
               if (owner !== ws) throw new Error('Claim control before operating the plotter');
-              return runner.request(request);
+              if (request.action !== 'pencil-setup' || request.pencil?.action !== 'start') return runner.request(request);
+              const id = request.pencil.id;
+              const result = await runner.request(request);
+              if (result.ok) {
+                pencilId = id;
+                if (owner !== ws || ws.readyState !== WebSocket.OPEN) stopPencil();
+              }
+              return result;
             })().catch(reason => ({ type: 'result', requestId, ok: false, error: (reason as Error).message }));
             entry = { fingerprint, promise }; replies.set(requestId, entry); if (replies.size > 256) replies.delete(replies.keys().next().value!);
           }
@@ -107,7 +123,7 @@ export async function startApi(options: ApiOptions) {
         finally { inFlight--; }
       })();
     });
-    ws.on('close', () => { alive.delete(ws); if (owner === ws) { owner = null; ownership(); } });
+    ws.on('close', () => { alive.delete(ws); if (owner === ws) { owner = null; stopPencil(); ownership(); } });
   });
   const heartbeat = setInterval(() => { for (const ws of wss.clients) { if (!alive.delete(ws)) ws.terminate(); else ws.ping(); } }, 15000);
   async function close() {

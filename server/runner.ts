@@ -38,7 +38,7 @@ export async function startRunner(options: RunnerOptions) {
     persistence = persistence.then(() => store.update(id, fields)).then(() => undefined).catch(reason => { error = `Could not persist job state: ${String(reason)}`; });
   };
   const snapshot = (): NetworkSnapshot => ({ epoch, revision: ++revision, timestamp: Date.now(), connected: core.connected, connecting: core.connecting, firmware: core.firmwareLabel,
-    jobId, status, progress: core.progress, signal: core.executionSignal, power: core.powerStatus, elapsedMs: core.elapsedMs, capabilities:core.motionCapabilities,checkpoint:core.completedCheckpoint,position, positionTimestamp, origin: core.originStatus,
+    jobId, status, progress: core.progress, signal: core.executionSignal, pencilSetup: core.pencilSetup, power: core.powerStatus, elapsedMs: core.elapsedMs, capabilities:core.motionCapabilities,checkpoint:core.completedCheckpoint,position, positionTimestamp, origin: core.originStatus,
     originProfile: core.hasOrigin('axidraw') ? 'axidraw' : core.hasOrigin('xylodraw') ? 'xylodraw' : core.hasOrigin('nextdraw')?'nextdraw':null, motorsOn: core.motorsOn, canAdjustPen: core.canAdjustPen, connectionPolicy, connectionDesired, ...(error ? { error: error.slice(0, 4096) } : {}) });
   const publish = () => { const current = snapshot(); for (const channel of channels.values()) channel.publish(current); };
   core.onProgress = progress => {
@@ -66,6 +66,13 @@ export async function startRunner(options: RunnerOptions) {
       return { ready: true };
     }
     if (updateReserved && request.action !== 'disconnect-ebb') throw new Error('Plotter is reserved for an application update');
+    if (request.action === 'pencil-setup') {
+      if (request.pencil!.action === 'start' && (starting || task || manualBusy || connecting || recoveryRequired))
+        throw new Error('Wait until the plotter is idle and the origin is ready.');
+      const result = await core.controlPencilSetup(request.pencil!, request.paper, request.settings);
+      publish();
+      return result;
+    }
     if (request.action === 'start') {
       if (request.jobId === jobId) return { jobId, status, duplicate: true };
       if (updateReserved || starting || task || core.active || manualBusy || connecting) throw new Error('Plotter is busy');
@@ -84,7 +91,7 @@ export async function startRunner(options: RunnerOptions) {
         await store.update(record.id, { status: 'starting', startRequestId: request.clientRequestId ?? request.requestId });
         if (closed) { await store.update(record.id, { status: 'interrupted' }); throw new Error('Runner shut down during preparation'); }
         jobId = record.id; status = 'starting'; error = undefined; position = null; positionTimestamp = null; publish();
-        task = core.plot(record.plan).catch(reason => {
+        task = core.plot(record.plan, { keepMotors: request.keepMotors }).catch(reason => {
           status = core.connected ? 'failed' : 'interrupted';
           if (status === 'interrupted') recoveryRequired = true;
           error = (reason as Error).message; publish(); persist();
@@ -129,6 +136,10 @@ export async function startRunner(options: RunnerOptions) {
       if (!core.active && request.settings) core.configurePen(request.settings);
       await core.setPen(request.percent!, true);
     }
+    else if (request.action === 'paper-loading-position') {
+      if (recoveryRequired) throw new Error('Set the drawing origin before moving the carriage.');
+      return await core.paperLoadingPosition(request.paperPosition!, request.paperArea!, request.settings!);
+    }
     else if(request.action==='jog')await core.jog(request.delta!,request.settings!);
     else if(request.action==='clear-checkpoint'){core.clearCheckpoint();if(jobId)await store.update(jobId,{checkpoint:undefined});}
     else if(request.action==='home'){let settings=request.settings;if(request.jobId){const record=await store.get(request.jobId);validateJob(record,{maxEvents:options.maxEvents});if(record.prepared?.target.firmware!==core.firmwareLabel)throw new Error('Homing job target differs from connected firmware');settings=record.plan.settings;}core.configurePen(settings!);await core.home();recoveryRequired=false;}
@@ -164,7 +175,7 @@ export async function startRunner(options: RunnerOptions) {
         let requestId = '';
         try {
           if (raw && typeof raw === 'object' && isId((raw as { requestId?: unknown }).requestId)) requestId = (raw as { requestId: string }).requestId;
-          const request = validateControl(raw, { allowUpdateReservation: true }) as ControlRequest & { clientRequestId?: string };
+          const request = validateControl(raw, { allowUpdateReservation: true, allowLocalSetup: true }) as ControlRequest & { clientRequestId?: string };
           const id = request.clientRequestId ?? requestId;
           const fingerprint = JSON.stringify({ ...request, requestId: undefined, clientRequestId: undefined });
           let entry = results.get(id);
@@ -198,6 +209,7 @@ export async function startRunner(options: RunnerOptions) {
     await preparation;
     await connecting?.catch(() => undefined);
     if (task) { core.cancel(); await task; }
+    await core.finishPencilSetup();
     await manualCompletion;
     await persistence;
     for (const socket of controls) socket.destroy(); for (const socket of channels.keys()) socket.destroy();

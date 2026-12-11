@@ -61,12 +61,12 @@ export class RunnerClient extends EventEmitter {
       this.once('snapshot', done);
     });
   }
-  request(request: ControlRequest): Promise<ControlResult> {
+  request(request: ControlRequest, timeoutMs = 10000): Promise<ControlResult> {
     if (!this.control || this.control.connecting || this.control.destroyed) return Promise.reject(new Error('Runner unavailable'));
     if (this.pending.size >= 16 || this.control.writableLength > MAX_FRAME_BYTES) return Promise.reject(new Error('Control channel busy'));
     const wireId = randomUUID();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(wireId); reject(new Error('Control timed out; check current state before retrying.')); }, 10000);
+      const timer = setTimeout(() => { this.pending.delete(wireId); reject(new Error('Control timed out; check current state before retrying.')); }, timeoutMs);
       this.pending.set(wireId, { resolve: result => resolve({ ...result, requestId: request.requestId }), reject, timer });
       this.control!.write(JSON.stringify({ ...request, clientRequestId: request.requestId, requestId: wireId }) + '\n');
     });

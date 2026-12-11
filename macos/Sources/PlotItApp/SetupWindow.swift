@@ -9,9 +9,10 @@ struct SetupWindow: View {
     @State private var pendingStep: Int?
     @State private var reviewUnsavedChanges = false
     @Environment(\.dismiss) private var dismiss
-    private let steps = [SetupStep(id: 0, title: "Connect plotter", symbol: "cable.connector"), SetupStep(id: 1, title: "Configure agent apps", symbol: "square.stack.3d.up"), SetupStep(id: 2, title: "Test connection", symbol: "checkmark.seal")]
+    private let steps = [SetupStep(id: 0, title: "Plotter setup", symbol: "cable.connector"), SetupStep(id: 1, title: "Configure agent apps", symbol: "square.stack.3d.up"), SetupStep(id: 2, title: "Test connection", symbol: "checkmark.seal")]
     init(model: CompanionModel, updater: AppUpdater? = nil, initialStep: Int? = nil, onDone: (() -> Void)? = nil) { self.model = model; self.updater = updater; self.onDone = onDone; _step = State(initialValue: initialStep ?? model.setupTab) }
     private func requestStep(_ target: Int) {
+        editor.pencilAdvance = nil
         guard target != step else { return }
         if editor.hasChanges { pendingStep = target; reviewUnsavedChanges = true }
         else { step = target }
@@ -27,30 +28,17 @@ struct SetupWindow: View {
     }
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 8) {
                     PlotItAppIcon().frame(width: 48, height: 48)
                     Text("PlotIt MCP").font(.title2.weight(.semibold))
-                    Text("A little bridge.\nSomething worth drawing.").font(.subheadline).foregroundStyle(.secondary)
-                }.padding(.bottom, 10)
-                ForEach(steps) { item in
-                    Button { requestStep(item.id) } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: item.symbol).frame(width: 20)
-                            Text(item.title).font(.callout.weight(step == item.id ? .semibold : .regular))
-                        }.foregroundStyle(step == item.id ? Color.plotItMagenta : Color.secondary).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(step == item.id ? Color.plotItMagenta.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    }.buttonStyle(.plain).accessibilityAddTraits(step == item.id ? .isSelected : [])
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(steps) { item in navigationButton(item) }
                 }
                 Spacer()
                 if updater != nil {
-                    Button { requestStep(3) } label: {
-                        Label("App settings", systemImage: "gearshape")
-                            .font(.callout.weight(step == 3 ? .semibold : .regular))
-                            .foregroundStyle(step == 3 ? Color.plotItMagenta : Color.secondary)
-                            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(step == 3 ? Color.plotItMagenta.opacity(0.1) : .clear, in: .rect(cornerRadius: 8))
-                    }.buttonStyle(.plain).accessibilityAddTraits(step == 3 ? .isSelected : [])
+                    navigationButton(SetupStep(id: 3, title: "App settings", symbol: "gearshape"))
                 }
                 Text("Local connection\nNo PlotIt account required").font(.caption).foregroundStyle(.secondary)
             }.padding(22).frame(width: 225).background(.quaternary.opacity(0.3))
@@ -80,12 +68,16 @@ struct SetupWindow: View {
                     if (1...2).contains(step) { Button("Back") { requestStep(step - 1) }.disabled(model.busy) }
                     if step < 2 {
                         Button(editor.needsSave ? "Save & Continue" : "Continue") { Task { await saveAndAdvance(to: step + 1) } }
-                            .buttonStyle(.borderedProminent).tint(.plotItMagenta).keyboardShortcut(.defaultAction)
+                            .buttonStyle(.borderedProminent).tint(.plotItSetupAccent).keyboardShortcut(.defaultAction)
                             .disabled(model.busy || !model.serviceAvailable || editor.validationMessage != nil || editor.remoteChanged)
-                    } else { Button("Done") { if let onDone { onDone() } else { dismiss() } }.buttonStyle(.borderedProminent).tint(.plotItMagenta).keyboardShortcut(.defaultAction).disabled(model.busy) }
-                }.padding(18)
+                    } else { Button("Done") { if let onDone { onDone() } else { dismiss() } }.buttonStyle(.borderedProminent).tint(.plotItSetupAccent).keyboardShortcut(.defaultAction).disabled(model.busy) }
+                }.padding(.horizontal, 28).padding(.vertical, 16)
             }.frame(minWidth: 520, maxWidth: .infinity)
         }
+        .simultaneousGesture(
+            TapGesture().onEnded { editor.pencilAdvance = nil },
+            including: editor.pencilAdvance == nil ? .none : .all
+        )
         .frame(minWidth: 746, minHeight: 680)
         .sheet(item: Binding(get: { model.agentChange }, set: { model.agentChange = $0 })) { change in ConfigurationReview(model: model, change: change) }
         .task { await model.loadAgents(); await model.loadDevices() }
@@ -100,6 +92,22 @@ struct SetupWindow: View {
             Button("Keep Editing", role: .cancel) { model.setupTab = step }
         } message: { Text("Your paper, pen calibration and machine settings have unsaved changes.") }
     }
+
+    private func navigationButton(_ item: SetupStep) -> some View {
+        Button { requestStep(item.id) } label: {
+            HStack(spacing: 9) {
+                Image(systemName: item.symbol).frame(width: 20)
+                Text(item.title).font(.callout.weight(step == item.id ? .semibold : .regular))
+            }
+            .foregroundStyle(step == item.id ? Color.plotItMagenta : .primary)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(step == item.id ? Color.plotItMagenta.opacity(0.1) : .clear, in: .rect(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(step == item.id ? .isSelected : [])
+    }
+
 }
 private struct SetupStep: Identifiable { let id: Int; let title: String; let symbol: String }
 
@@ -135,10 +143,20 @@ struct MachineSetup: View {
     @Bindable var editor: MachineEditor
     @State private var advanced = false
     @State private var captureOrigin = false
+    @State private var showPaperPosition = false
+    @FocusState private var focusedPenHeight: PenHeight?
     private var papers: [PaperPreset] { model.status?.paperPresets ?? [] }
+    private var canEdit: Bool { !model.active && !model.busy && model.serviceAvailable && !editor.remoteChanged }
+    private var pencilReadiness: String {
+        if editor.needsSave { return "Save your machine settings to use Pencil Setup." }
+        if !model.connected { return "Connect the plotter to use Pencil Setup." }
+        if model.status?.ready != true { return "Set the drawing origin to start Pencil Setup." }
+        if model.active { return "Wait for the plotter to stop before starting." }
+        return model.status?.controlBlocker ?? "Wait for the plotter to be ready."
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SectionHeading(title: "Meet your plotter", subtitle: "Choose your machine, paper format and pen heights. Agent control becomes available automatically once the plotter is connected and its origin is set.")
+            SectionHeading(title: "Plotter setup", subtitle: "Connect the plotter, set the drawing origin, then check pencil contact at any paper corner.")
             if editor.remoteChanged {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Settings changed in another window or agent.", systemImage: "arrow.triangle.2.circlepath").font(.callout)
@@ -146,90 +164,296 @@ struct MachineSetup: View {
                     Button("Reload Saved Settings") { if let status = model.status { editor.receive(status, force: true) } }
                 }.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            Form {
-                Section {
-                    Picker("Machine", selection: $editor.draft.profile) { ForEach(Machine.profiles, id: \.0) { item in Text(item.1).tag(item.0) } }
-                    Picker("USB device", selection: $editor.draft.device) {
-                        Text("Auto-detect one EBB plotter").tag("")
-                        ForEach(model.devices) { device in Text(device.path).tag(device.path) }
-                        if !editor.draft.device.isEmpty && !model.devices.contains(where: { $0.path == editor.draft.device }) { Text("\(editor.draft.device) · unavailable").tag(editor.draft.device) }
-                    }
-                    HStack {
-                        Text(model.deviceHint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button("Refresh Devices", systemImage: "arrow.clockwise") { Task { await model.loadDevices() } }.disabled(model.loadingDevices)
-                    }
-                }
-                Section {
-                    Picker("Paper format", selection: $editor.paperFormat) {
-                        ForEach(papers) { paper in Text(paper.name).tag(paper.id) }
-                        Divider()
-                        Text("Custom…").tag("custom")
-                    }.pickerStyle(.menu)
-                    if editor.paperFormat == "custom" {
-                        HStack {
-                            TextField("Width · mm", text: $editor.customWidth).accessibilityLabel("Paper width in millimetres")
-                            Text("×").foregroundStyle(.secondary)
-                            TextField("Height · mm", text: $editor.customHeight).accessibilityLabel("Paper height in millimetres")
-                        }
-                        if !editor.validPaper { Text("Enter a width and height between 1 and 1,000 mm.").font(.caption).foregroundStyle(.red) }
-                    } else {
-                        LabeledContent("Paper dimensions") { Text("\(editor.draft.widthMm.formatted()) × \(editor.draft.heightMm.formatted()) mm").foregroundStyle(.secondary) }
-                    }
-                    Picker("Machine orientation", selection: $editor.draft.rotation) { ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) } }
-                    PaperOriginDiagram(rotation: editor.draft.rotation)
-                }
-                Section {
-                    HStack { Text("Pen up"); Slider(value: $editor.draft.penUp, in: 0...100); Text(editor.draft.penUp, format: .number.precision(.fractionLength(0))).monospacedDigit().frame(width: 28) }
-                    HStack { Text("Pen down"); Slider(value: $editor.draft.penDown, in: 0...100); Text(editor.draft.penDown, format: .number.precision(.fractionLength(0))).monospacedDigit().frame(width: 28) }
-                    DisclosureGroup("Advanced calibration", isExpanded: $advanced) {
-                        Picker("Servo", selection: $editor.draft.servo) { Text("Standard").tag("standard"); Text("Brushless").tag("brushless") }
-                        TextField("Offline firmware target", text: $editor.draft.firmware)
-                        TextField("Drawing speed · mm/s", value: $editor.draft.speed, format: .number)
-                        TextField("Travel speed · mm/s", value: $editor.draft.travelSpeed, format: .number)
-                    }.disclosureGroupStyle(FullRowDisclosureStyle())
-                }
-            }.formStyle(.grouped).scrollDisabled(true).disabled(model.active || model.busy || !model.serviceAvailable || editor.remoteChanged)
+            connectionControls
+            PencilSetupControls(model: model, editor: editor, readiness: pencilReadiness)
+            machineControls
+            paperControls
+            penHeightControls
+            advancedControls
             HStack {
                 Button("Save Settings") { editor.applyCustomPaper(); Task { await model.save(editor.draft, expectedDigest: editor.configDigest) } }
-                    .disabled(model.active || model.busy || !model.serviceAvailable || editor.validationMessage != nil || editor.remoteChanged || !editor.needsSave)
+                    .disabled(!canEdit || editor.validationMessage != nil || !editor.needsSave)
                 Spacer()
-                PlotterConnectionToggle(model: model)
-                    .disabled(!model.connected && (editor.needsSave || !editor.validPaper || editor.remoteChanged))
             }
-            if editor.hasChanges { Text("Save your changes before connecting. Saving new settings disconnects the plotter and requires a new origin.").font(.caption).foregroundStyle(.secondary) }
-            if let validation = editor.validationMessage { Label(validation, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.red) }
-            if model.connected {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Connected · firmware \(model.status?.runner?.firmware ?? "unknown")", systemImage: "checkmark.circle.fill").foregroundStyle(Color.plotItMagenta)
-                    HStack {
-                        Button("Test Pen Up") { Task { await model.perform("pen", ["down": false]) } }
-                        Button("Test Pen Down") { Task { await model.perform("pen", ["down": true]) } }
-                    }
-                    Text("Pen tests use the saved heights. Position the carriage at your drawing origin, then capture it.").font(.caption).foregroundStyle(.secondary)
-                    Button("Set Current Position as Origin", systemImage: "scope") { captureOrigin = true }
-                    if model.status?.ready == true { Label("Origin established", systemImage: "checkmark").font(.caption).foregroundStyle(Color.plotItMagenta) }
-                }.disabled(model.active || model.busy)
-            }
+            if editor.hasChanges { Text("Saving changes here disconnects the plotter and requires a new origin.").font(.caption).foregroundStyle(.secondary) }
+            if let validation = editor.validationMessage, editor.penHeightValidation == nil { Label(validation, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.red) }
             PenHeightSheetControls(model: model)
                 .disabled(editor.needsSave || editor.remoteChanged || model.active || model.busy || !model.serviceAvailable)
             Text("Hardware profiles are experimental until independently tested on the matching machine.").font(.caption).foregroundStyle(.secondary)
         }
+        .onChange(of: focusedPenHeight) { previous, _ in
+            if let previous { editor.finishPenHeightEdit(previous) }
+        }
         .onChange(of: editor.paperFormat) { editor.selectPaper(papers) }
         .onChange(of: editor.customWidth) { editor.applyCustomPaper() }
         .onChange(of: editor.customHeight) { editor.applyCustomPaper() }
+        .sheet(isPresented: $showPaperPosition) {
+            PaperLoadingSetup(model: model)
+        }
         .confirmationDialog("Use the carriage’s current physical position as the origin?", isPresented: $captureOrigin) {
             Button("Set Origin") { Task { await model.perform("origin", success: "Origin established.") } }
         } message: { Text("Make sure the carriage is in the intended starting position and the paper is secured.") }
     }
+
+    private var connectionControls: some View {
+        PlotterSetupSection("Connection and origin", icon: "cable.connector") {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(model.connected ? "Connected" : "Disconnected",
+                        systemImage: model.connected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(model.connected ? Color.primary : .secondary)
+                    if model.connected, let firmware = model.status?.runner?.firmware {
+                        Text("Firmware \(firmware)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if model.connected {
+                    PlotterConnectionButton(model: model).buttonStyle(.bordered)
+                } else {
+                    PlotterConnectionButton(model: model)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.plotItSetupAccent)
+                        .disabled(editor.needsSave || !editor.validPaper || editor.remoteChanged)
+                }
+            }
+            if model.connected {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Label(model.status?.ready == true ? "Origin set" : "Origin required",
+                            systemImage: model.status?.ready == true ? "checkmark.circle" : "scope")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        HStack(spacing: 8) {
+                            Button("Set Origin…", systemImage: "scope") { captureOrigin = true }
+                                .help("Set the carriage’s current position as the drawing origin")
+                            Button("Return to Origin", systemImage: "arrow.uturn.backward") {
+                                Task { await model.returnToOrigin() }
+                            }
+                            .disabled(!model.canReturnToOrigin || editor.needsSave)
+                            .help("Raise the pencil and move the carriage to the drawing origin")
+                        }
+                        .buttonStyle(.bordered)
+                        .labelStyle(.titleAndIcon)
+                        .disabled(!canEdit)
+                    }
+                    if model.status?.ready != true {
+                        Text("Position the carriage at your drawing origin, then choose Set Origin.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } else if editor.needsSave {
+                Text("Review the machine and paper settings below, then save to connect.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Paper-loading position").font(.subheadline.weight(.medium))
+                    Text(model.status?.paperLoadingPosition?.coordinates ?? "Not set")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                Spacer()
+                Button("Set Position…") { showPaperPosition = true }
+                    .buttonStyle(.bordered)
+                    .disabled(!model.canReturnToOrigin || editor.needsSave || editor.remoteChanged)
+                    .help("Choose and save where the raised carriage should go when loading paper")
+            }
+        }
+    }
+
+    private var machineControls: some View {
+        PlotterSetupSection("Machine and USB", icon: "desktopcomputer") {
+            settingsPicker("Machine", selection: $editor.draft.profile) {
+                ForEach(Machine.profiles, id: \.0) { item in Text(item.1).tag(item.0) }
+            }
+            Divider()
+            settingsPicker("USB device", selection: $editor.draft.device) {
+                Text("Auto-detect one EBB plotter").tag("")
+                ForEach(model.devices) { device in Text(device.path).tag(device.id) }
+                if !editor.draft.device.isEmpty && !model.devices.contains(where: { $0.path == editor.draft.device }) {
+                    Text("\(editor.draft.device) · unavailable").tag(editor.draft.device)
+                }
+            }
+            Divider()
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(model.deviceHint).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Refresh Devices", systemImage: "arrow.clockwise") { Task { await model.loadDevices() } }
+                    .buttonStyle(.bordered).labelStyle(.titleAndIcon).disabled(model.loadingDevices)
+            }
+        }
+        .disabled(!canEdit)
+    }
+
+    private var paperControls: some View {
+        PlotterSetupSection("Paper and orientation", icon: "doc") {
+            settingsPicker("Paper format", selection: $editor.paperFormat) {
+                ForEach(papers) { paper in Text(paper.name).tag(paper.id) }
+                Divider()
+                Text("Custom…").tag("custom")
+            }
+            Divider()
+            if editor.paperFormat == "custom" {
+                LabeledContent("Dimensions") {
+                    HStack(spacing: 6) {
+                        TextField("Width", text: $editor.customWidth).accessibilityLabel("Paper width in millimetres")
+                        Text("×").foregroundStyle(.secondary)
+                        TextField("Height", text: $editor.customHeight).accessibilityLabel("Paper height in millimetres")
+                        Text("mm").foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: 190)
+                }
+            } else {
+                LabeledContent("Dimensions", value: "\(editor.draft.widthMm.formatted()) × \(editor.draft.heightMm.formatted()) mm")
+            }
+            Divider()
+            settingsPicker("Machine orientation", selection: $editor.draft.rotation) {
+                ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
+            }
+            PaperOriginDiagram(rotation: editor.draft.rotation)
+        }
+        .disabled(!canEdit)
+    }
+
+    private var penHeightControls: some View {
+        PlotterSetupSection("Saved pen heights", icon: "slider.horizontal.3") {
+            penHeightRow(.up)
+            Divider()
+            penHeightRow(.down)
+            if let warning = editor.penHeightValidation {
+                Label(warning, systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.red)
+            }
+            if model.connected {
+                Divider()
+                HStack {
+                    Text("Test the saved heights").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Test Pen Up") { Task { await model.perform("pen", ["down": false]) } }
+                    Button("Test Pen Down") { Task { await model.perform("pen", ["down": true]) } }
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .disabled(!canEdit)
+    }
+
+    private var advancedControls: some View {
+        GroupBox {
+            DisclosureGroup("Advanced machine settings", isExpanded: $advanced) {
+                settingsPicker("Servo", selection: $editor.draft.servo) {
+                    Text("Standard").tag("standard")
+                    Text("Brushless").tag("brushless")
+                }
+                TextField("Offline firmware target", text: $editor.draft.firmware)
+                TextField("Drawing speed · mm/s", value: $editor.draft.speed, format: .number)
+                TextField("Travel speed · mm/s", value: $editor.draft.travelSpeed, format: .number)
+            }
+            .disclosureGroupStyle(FullRowDisclosureStyle())
+            .padding(6)
+        }
+        .labeledContentStyle(PlotterSetupRowStyle())
+        .disabled(!canEdit)
+    }
+
+    private func settingsPicker<Value: Hashable, Options: View>(
+        _ title: String, selection: Binding<Value>, @ViewBuilder options: () -> Options
+    ) -> some View {
+        LabeledContent(title) {
+            Picker(title, selection: selection, content: options)
+                .labelsHidden().pickerStyle(.menu)
+        }
+    }
+
+    private func penHeightRow(_ height: PenHeight) -> some View {
+        let valid = editor.validPenHeight(height)
+        return LabeledContent(height.title) {
+            HStack(spacing: 8) {
+                Slider(value: Binding(get: { editor.draft[keyPath: height.keyPath] },
+                                      set: { editor.slidePenHeight(height, value: $0) }), in: 0...100)
+                    .labelsHidden()
+                    .accessibilityLabel(height.title)
+                HStack(spacing: 4) {
+                    TextField(height.title, text: Binding(
+                        get: { editor.penHeightText(height, editing: focusedPenHeight == height) },
+                        set: { editor.editPenHeight(height, text: $0) }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(width: 74)
+                    .overlay {
+                        if !valid {
+                            RoundedRectangle(cornerRadius: 5).strokeBorder(.red)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .focused($focusedPenHeight, equals: height)
+                    .onSubmit {
+                        if editor.validPenHeight(height) { focusedPenHeight = nil }
+                    }
+                    .submitScope()
+                    .accessibilityLabel("\(height.title) percentage")
+                    .accessibilityHint("Enter a value from 0 to 100 percent.")
+                    Text("%").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: 246)
+        }
+    }
+}
+
+struct PlotterSetupSection<Content: View>: View {
+    let title: String
+    let icon: String
+    let content: Content
+
+    init(_ title: String, icon: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.icon = icon
+        self.content = content()
+    }
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(6)
+        } label: {
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: icon).frame(width: 16)
+            }
+            .font(.headline)
+        }
+        .labeledContentStyle(PlotterSetupRowStyle())
+    }
+}
+
+private struct PlotterSetupRowStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            configuration.label
+            Spacer(minLength: 8)
+            configuration.content
+        }
+    }
+}
+
+extension Color {
+    static let plotItSetupAccent = Color(red: 0.72, green: 0, blue: 0.46)
 }
 
 private struct PenHeightSheetControls: View {
     let model: CompanionModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Pen height calibration").font(.headline)
+        PlotterSetupSection("Pen height calibration", icon: "ruler") {
             Text("Compare the four corners and center using your saved pen heights.")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Prepare Calibration Sheet") { Task { await model.perform("prepare_pen_height_sheet") } }

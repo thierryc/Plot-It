@@ -36,7 +36,7 @@ server.oninitialized = () => {
   timer.unref();
 };
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: tools.map(tool => {
+  tools: tools.filter(tool => tool.name !== 'pencil_setup' || getUiCapability(server.getClientCapabilities())?.mimeTypes?.includes(PROGRESS_MIME)).map(tool => {
     if (getUiCapability(server.getClientCapabilities())?.mimeTypes?.includes(PROGRESS_MIME)) return tool;
     const { _meta, ...plain } = tool;
     return plain;

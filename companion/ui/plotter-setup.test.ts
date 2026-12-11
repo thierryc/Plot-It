@@ -23,6 +23,34 @@ describe("conversation setup card", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(bridge.callServerTool).toHaveBeenCalledWith({ name: "get_setup", arguments: {} }, { timeout: 60000 });
   });
+  it("uses the card bridge for live height and stops on Space", async () => {
+    const ready = status();
+    ready.armed = true;
+    ready.runner = { connected: true, status: "idle", origin: "explicit" };
+    bridge.ontoolresult!(result(ready));
+    bridge.callServerTool.mockImplementation(async ({ arguments: { command } }) => ({
+      structuredContent: { pencilSetup: { id: command.id, corner: "top-right",
+        phase: command.action === "stop" ? "stopped" : "spiral",
+        height: command.action === "input" && command.down ? 47.5 : 48 } },
+    }));
+    document.querySelector<HTMLButtonElement>('[data-corner="top-right"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-pencil-start]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const stop = document.querySelector<HTMLButtonElement>('[data-pencil-stop]')!;
+    stop.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector('[data-pencil-height]')!.textContent).toBe("47.5%");
+    stop.dispatchEvent(new dom.window.KeyboardEvent("keyup", { key: "ArrowDown", bubbles: true }));
+    stop.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.callServerTool.mock.calls.map(([call]) => call.arguments.command)).toMatchObject([
+      { action: "start", corner: "top-right" },
+      { action: "input", down: true },
+      { action: "input", down: false },
+      { action: "stop" },
+    ]);
+    expect(document.querySelector('[data-pencil-feedback]')!.textContent).toBe("Stopped");
+  });
   it("saves custom paper dimensions with a stale-settings guard", async () => {
     bridge.ontoolresult!(result()); change("paper", "custom"); change("widthMm", "222.5");
     element<HTMLFormElement>("settings").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));

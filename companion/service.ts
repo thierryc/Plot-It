@@ -1,3 +1,4 @@
+import { pencilSetupActive, servoPulse, validatePencilCommand } from '@thierryc/plotter-core';
 import {
   mkdir,
   readFile,
@@ -32,7 +33,10 @@ import { listenRpc } from "./rpc";
 import { AgentSetup, type Agent } from "./agents";
 import type { JobInfo } from "./artwork";
 import { claimService } from "./ownership";
-import { PAPERS } from "../src/model";
+import { PAPERS, type Point } from "../src/model";
+import { PAPER_LOADING_MOVE_TIMEOUT_MS, paperLoadingLimits, paperPositionRequiresConfirmation, validPaperPosition,
+  type PaperPositionCommand, type PaperPositionResult } from "../src/paper-loading-position";
+import { coreOptions } from "../src/core-settings";
 import { tools as advertisedTools } from "./tools";
 import { plotProgress } from "./progress";
 import { machineProfiles, setupActions, type SetupAction } from "./setup";
@@ -65,6 +69,22 @@ export async function startCompanion(options: CompanionOptions) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
   const releaseLock = await claimService(socketDirectory);
+  const paperPositionPath = join(directory, "paper-loading-position.json");
+  const paperFrame = () => fingerprint({ profile: config.profile, rotation: config.rotation, device: config.device });
+  let savedPaperPosition: { frame: string; position: Point } | null = null;
+  try {
+    const entry = JSON.parse(await readFile(paperPositionPath, "utf8"));
+    if (typeof entry?.frame === "string" && Number.isFinite(entry.position?.x) && Number.isFinite(entry.position?.y))
+      savedPaperPosition = entry;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Paper-loading position:", error);
+  }
+  function savedPosition(): Point | null {
+    if (!configured || !savedPaperPosition || savedPaperPosition.frame !== paperFrame()) return null;
+    const profile = coreOptions(settings(config)).profile;
+    const limits = paperLoadingLimits(profile, { width: config.widthMm, height: config.heightMm });
+    return validPaperPosition(savedPaperPosition.position, limits, 1 / profile.stepsPerMm) ? savedPaperPosition.position : null;
+  }
   let uiSession = "",
     lastHeartbeat = 0,
     controlSuspended = false,
@@ -124,15 +144,15 @@ export async function startCompanion(options: CompanionOptions) {
   const isArmed = () => controlBlocker() === null;
   const active = () =>
     !!runner.snapshot &&
-    ![
+    (pencilSetupActive(runner.snapshot.pencilSetup) || ![
       "idle",
       "pending",
       ...["finished", "stopped", "failed", "interrupted"],
-    ].includes(runner.snapshot.status);
+    ].includes(runner.snapshot.status));
   const idle = () => {
     if (updateReserved) throw new Error("PlotIt is preparing to install an update.");
     if (active())
-      throw new Error("Wait until the current drawing has settled.");
+      throw new Error("Wait until the current plotter operation has settled.");
   };
   let controls = Promise.resolve();
   function exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -206,13 +226,14 @@ export async function startCompanion(options: CompanionOptions) {
       );
     runnerChild = undefined;
   }
-  async function command(action: any, fields: Record<string, unknown> = {}) {
-    const changesReadiness = ["disconnect-ebb", "connect-ebb", "set-origin"].includes(action);
+  async function command(action: any, fields: Record<string, unknown> = {}, timeoutMs?: number) {
+    const changesReadiness = ["disconnect-ebb", "connect-ebb", "set-origin", "release"].includes(action);
     if (changesReadiness) changingHardware = true;
     try {
-      const r = await runner.request({ version: 1, requestId: randomUUID(), action, ...fields });
+      const request = { version: 1 as const, requestId: randomUUID(), action, ...fields };
+      const r = await (timeoutMs === undefined ? runner.request(request) : runner.request(request, timeoutMs));
       if (!r.ok) throw new Error(r.error ?? "Plotter command failed.");
-      return r.value ?? {};
+      return r.value === undefined ? {} : r.value;
     } finally {
       // Control replies and telemetry use separate sockets. Wait for a fresh
       // snapshot after the reply before automatically granting control again.
@@ -244,6 +265,7 @@ export async function startCompanion(options: CompanionOptions) {
       configured,
       config,
       configDigest: fingerprint(config),
+      paperLoadingPosition: savedPosition(),
       paperPresets: PAPERS,
       agentControlEnabled: true, // Wire compatibility for older clients; connection now controls availability.
       controlBlocker: controlBlocker(),
@@ -269,6 +291,74 @@ export async function startCompanion(options: CompanionOptions) {
   const requireNativeSession = () => {
     if (!uiSession || Date.now() - lastHeartbeat >= 5000 || closing || controlSuspended) throw new Error("Open PlotIt MCP on this Mac before changing plotter setup.");
   };
+  async function performPencilSetup(p: Record<string, unknown>) {
+    const pencil = validatePencilCommand(p.command);
+    if (pencil.action === "status") {
+      const current = runner.snapshot?.pencilSetup;
+      return { pencilSetup: current?.id === pencil.id ? current : null };
+    }
+    if (pencil.action === "stop") return { pencilSetup: await command("pencil-setup", { pencil }) };
+    requireNativeSession();
+    if (pencil.action === "input") return { pencilSetup: await command("pencil-setup", { pencil }) };
+    return exclusive(async () => {
+      requireNativeSession();
+      idle();
+      const blocker = controlBlocker();
+      if (blocker) throw new Error(blocker);
+      if (p.expectedConfigDigest !== fingerprint(config))
+        throw new Error("Machine settings changed. Refresh before starting Pencil Setup.");
+      const plotSettings = settings(config);
+      return { pencilSetup: await command("pencil-setup", {
+        pencil, settings: plotSettings, paper: { width: config.widthMm, height: config.heightMm, margin: plotSettings.margin },
+      }) };
+    });
+  }
+  async function performPaperPosition(p: Record<string, unknown>) {
+    return exclusive(async () => {
+      requireNativeSession();
+      if (p.session !== uiSession) throw new Error("Reconnect the native companion window.");
+      idle();
+      const blocker = controlBlocker();
+      if (blocker) throw new Error(blocker);
+      if (p.expectedConfigDigest !== fingerprint(config))
+        throw new Error("Machine settings changed. Reopen the paper-loading controls.");
+      let confirmedPosition: Point | undefined;
+      if (p.confirmedPosition !== undefined) {
+        const { x, y } = object(p.confirmedPosition);
+        if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y))
+          throw new Error("Invalid paper position confirmation.");
+        confirmedPosition = { x, y };
+      }
+      let paperPosition: PaperPositionCommand;
+      if (p.operation === "move") {
+        const destination = savedPosition();
+        if (!destination) throw new Error("Save a paper-loading position in Settings first.");
+        paperPosition = { action: "move", destination, confirmedPosition };
+      } else if (p.operation === "jog") {
+        const { x, y } = object(p.delta);
+        if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y) ||
+            Math.hypot(x, y) > 25) throw new Error("Invalid carriage step.");
+        paperPosition = { action: "jog", delta: { x, y }, confirmedPosition };
+      } else if (p.operation === "read" || p.operation === "save") {
+        paperPosition = { action: "read" };
+      } else throw new Error("Unknown paper-loading action.");
+
+      const paperArea = { width: config.widthMm, height: config.heightMm };
+      const result = await command("paper-loading-position", { settings: settings(config), paperPosition, paperArea },
+        p.operation === "move" ? PAPER_LOADING_MOVE_TIMEOUT_MS : 30000) as PaperPositionResult;
+      if (p.operation === "save" && "position" in result) {
+        const { position } = result;
+        const profile = coreOptions(settings(config)).profile;
+        if (!validPaperPosition(position, paperLoadingLimits(profile, paperArea), 1 / profile.stepsPerMm))
+          throw new Error("The current carriage position could not be saved.");
+        if (paperPositionRequiresConfirmation(position, confirmedPosition)) return { confirmation: position };
+        const next = { frame: paperFrame(), position };
+        await atomicJson(paperPositionPath, next);
+        savedPaperPosition = next;
+      }
+      return result;
+    });
+  }
   async function performSetup(action: SetupAction, p: Record<string, unknown>) {
     requireNativeSession();
     return exclusive(async () => {
@@ -285,6 +375,25 @@ export async function startCompanion(options: CompanionOptions) {
         await atomicJson(join(directory, "machine.json"), next);
         config = next;
         configured = true;
+      } else if (action === "apply_pencil_height") {
+        if (!configured || p.expectedConfigDigest !== fingerprint(config))
+          throw new Error("Machine settings changed. Record a new pencil height before saving.");
+        const height = p.height;
+        const min = Math.min(config.penUp, config.penDown), max = Math.max(config.penUp, config.penDown);
+        if (typeof height !== "number" || !Number.isFinite(height) || height < min || height > max)
+          throw new Error("The pencil reading is outside the calibrated height range.");
+        const profile = coreOptions(settings(config)).profile;
+        if (servoPulse(height, profile) === servoPulse(config.penUp, profile))
+          throw new Error("Lower the pencil before using its height as Pen down.");
+        const next = machine({ ...config, penDown: height });
+        if (next.penDown !== config.penDown) {
+          await atomicJson(join(directory, "machine.json"), next);
+          config = next;
+        }
+      } else if (action === "return_origin") {
+        const blocker = controlBlocker();
+        if (blocker) throw new Error(blocker);
+        await command("return-origin", { settings: settings(config) }, savedPosition() ? PAPER_LOADING_MOVE_TIMEOUT_MS : undefined);
       } else if (action === "connect") {
         if (!configured) throw new Error("Save machine settings first.");
         if (!runner.snapshot?.connected) { await ensureRunner(); await command("connect-ebb"); }
@@ -366,6 +475,7 @@ export async function startCompanion(options: CompanionOptions) {
     }
     if (action === "get_status") return status();
     if (action === "get_setup" || action === "show_plotter_setup") return setupStatus();
+    if (action === "pencil_setup") return performPencilSetup(p);
     if (setupActions[action]) {
       if (action === "set_plotter_origin" && p.currentPositionConfirmed !== true) throw new Error("Confirm that the carriage is at the intended drawing origin first.");
       await performSetup(setupActions[action]!, p);
@@ -530,7 +640,8 @@ export async function startCompanion(options: CompanionOptions) {
           throw new Error(
             "Machine settings or firmware changed. Prepare a new job.",
           );
-        await command("start", { jobId: info.id });
+        // Keep the origin available for loading paper after a successful plot.
+        await command("start", { jobId: info.id, ...(savedPosition() ? { keepMotors: true } : {}) });
         return { id: info.id, status: "starting" };
       });
     if (action === "control_job")
@@ -557,6 +668,11 @@ export async function startCompanion(options: CompanionOptions) {
     action: string,
     p: Record<string, unknown>,
   ): Promise<any> {
+    // The active native window can keep its lease alive during a long raised move.
+    if (action === "heartbeat" && uiSession && p.session === uiSession && Date.now() - lastHeartbeat < 5000) {
+      lastHeartbeat = Date.now();
+      return status();
+    }
     if (action === "heartbeat") return exclusive(async () => {
       const session = identity(p.session);
       if (uiSession !== session) {
@@ -573,6 +689,16 @@ export async function startCompanion(options: CompanionOptions) {
       if (p.session !== uiSession || Date.now() - lastHeartbeat >= 5000) throw new Error("Reconnect the native companion window.");
     };
     requireSession();
+    if (action === "pencil_setup") return performPencilSetup(p);
+    if (action === "paper_loading_position") return performPaperPosition(p);
+    if (action === "release_motors") return exclusive(async () => {
+      requireSession();
+      requireNativeSession();
+      idle();
+      if (!runner.snapshot?.connected) throw new Error("Connect the plotter first.");
+      if (runner.snapshot.motorsOn) await command("release", { settings: settings(config) });
+      return status();
+    });
     if (action === "prepare_update") return exclusive(async () => {
       requireSession();
       if (updateConfirmed) return { ready: true };
@@ -599,7 +725,7 @@ export async function startCompanion(options: CompanionOptions) {
     if (action === "status") return status();
     if (action === "prepare_pen_height_sheet" || action === "start_job") return handleMcp(action, p);
     if (action === "devices") return { devices: await devices() };
-    if (["save_machine", "connect", "disconnect", "origin", "pen"].includes(action)) return performSetup(action as SetupAction, p);
+    if (["save_machine", "connect", "disconnect", "origin", "return_origin", "pen", "apply_pencil_height"].includes(action)) return performSetup(action as SetupAction, p);
     if (action === "agent_status")
       return { agents: await setup.status(), entry: setup.entry() };
     if (action === "plan_agent")
@@ -634,13 +760,18 @@ export async function startCompanion(options: CompanionOptions) {
     }
     if (action === "suspend_control") {
       controlSuspended = true;
+      const pencil = runner.snapshot?.pencilSetup;
+      if (pencil && pencilSetupActive(pencil)) await command("pencil-setup", { pencil: { action: "stop", id: pencil.id } });
       return status();
     }
     if (action === "control")
       return exclusive(async () => {
         if (!["pause", "resume", "continue", "stop"].includes(String(p.action)))
           throw new Error("Unsupported job control.");
-        await command(p.action);
+        const pencil = runner.snapshot?.pencilSetup;
+        if (p.action === "stop" && pencil && pencilSetupActive(pencil))
+          await command("pencil-setup", { pencil: { action: "stop", id: pencil.id } });
+        else await command(p.action);
         return status();
       });
     if (action === "test_server") {
@@ -668,7 +799,7 @@ export async function startCompanion(options: CompanionOptions) {
       try {
         await client.connect(transport);
         const advertised = await client.listTools();
-        if (advertisedTools.some(tool => !advertised.tools.some(item => item.name === tool.name)))
+        if (advertisedTools.some(tool => tool.name !== "pencil_setup" && !advertised.tools.some(item => item.name === tool.name)))
           throw new Error(
             "The MCP server did not advertise the expected tools.",
           );

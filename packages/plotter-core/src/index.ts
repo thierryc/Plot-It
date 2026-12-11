@@ -26,3 +26,5 @@ export * from './variants.js';
 export * from './ordered-layers.js';
 
 export * from './workload-checkpoints.js';
+
+export * from './pencil-setup.js';

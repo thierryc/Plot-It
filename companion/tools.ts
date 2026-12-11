@@ -27,13 +27,22 @@ const tool = (
   annotations: {
     readOnlyHint,
     idempotentHint,
-    destructiveHint: ["start_job", "control_job", "configure_plotter", "connect_plotter", "disconnect_plotter", "test_pen", "set_plotter_origin"].includes(name),
+    destructiveHint: ["pencil_setup", "start_job", "control_job", "configure_plotter", "connect_plotter", "disconnect_plotter", "test_pen", "set_plotter_origin"].includes(name),
     openWorldHint: false,
   },
 });
 export const tools: Tool[] = [
   tool("get_setup", "Read plotter settings, supported machines, paper presets, detected USB devices and readiness. Does not connect or move hardware.", schema({}), true, true),
-  { ...tool("show_plotter_setup", "Open the interactive plotter setup card in this conversation. Read settings, choose paper, connect USB, test the pen and set the current drawing origin. Opening the card never changes settings or moves hardware.", schema({}), true, true), _meta: { ui: { resourceUri: SETUP_URI } } },
+  { ...tool("show_plotter_setup", "Open the interactive plotter setup card in this conversation. Read settings, choose paper, connect USB, test the pen, set the drawing origin and open Pencil Setup. Opening the card never changes settings or moves hardware.", schema({}), true, true), _meta: { ui: { resourceUri: SETUP_URI } } },
+  { ...tool("pencil_setup", "Handle the user’s live Pencil Setup controls in the setup card.", schema({
+    command: schema({
+      action: { enum: ["start", "input", "stop", "status"] },
+      id, corner: { enum: ["top-left", "top-right", "bottom-left", "bottom-right"] },
+      sequence: { type: "integer", minimum: 1 }, raises: { type: "integer", minimum: 0 }, down: { type: "boolean" },
+      recordHeight: { type: "boolean" },
+    }, ["action", "id"]),
+    expectedConfigDigest: { type: "string" },
+  }, ["command"])), _meta: { ui: { resourceUri: SETUP_URI, visibility: ["app"] } } },
   tool("configure_plotter", "Save selected machine settings on this Mac. Read get_setup first. Only supplied settings change; changing settings disconnects connected hardware and requires re-establishing origin. No drawing starts.", schema({
     settings: schema({
       profile: { enum: ["axidraw", "axidraw-a3", "xylodraw", "nextdraw-8511", "nextdraw-1117", "nextdraw-2234"] },
@@ -198,4 +207,4 @@ export const tools: Tool[] = [
   ),
 ];
 export const instructions =
-  "PlotIt controls a physical USB pen plotter. For setup, use get_setup or show_plotter_setup, then configure_plotter and connect_plotter when requested. Test the physical pen only when requested. Capture origin with set_plotter_origin only after the user confirms its current physical position; never infer physical placement from a preview. Setup tools require the native Mac companion open and an idle plotter. Use the latest configDigest when saving. Agent control is allowed automatically when ready unless the user turns it off; setup tools never change that preference. For drawing, read get_status, create artwork, prepare_job, poll get_job until pending, inspect its PNG preview, then start that job only when requested. Use millimetres. Physical pen changes require local Continue. After start_job, call show_plot_progress once to open its live card. Let the card refresh quietly; do not narrate routine polling or produce a message for every percentage. In clients without UI, poll get_job at a measured interval (at least five seconds) and report only meaningful milestones, attention requests and final outcome. Never claim acceptance, elapsed time, or queued-command percentage means motion completed: only finished confirms completion. Never retry with a new job ID after uncertain Start; query the existing ID. Simulation never proves physical support. Machine profiles are experimental pending physical acceptance.";
+  "PlotIt controls a physical USB pen plotter. For setup, use get_setup or show_plotter_setup, then configure_plotter and connect_plotter when requested. Test the physical pen only when requested. Interactive Pencil Setup uses keyboard input in the setup card or the native Mac setup window. Capture origin with set_plotter_origin only after the user confirms its current physical position; never infer physical placement from a preview. Setup tools require the native Mac companion open and an idle plotter. Use the latest configDigest when saving. Agent control is allowed automatically when ready unless the user turns it off; setup tools never change that preference. For drawing, read get_status, create artwork, prepare_job, poll get_job until pending, inspect its PNG preview, then start that job only when requested. Use millimetres. Physical pen changes require local Continue. After start_job, call show_plot_progress once to open its live card. Let the card refresh quietly; do not narrate routine polling or produce a message for every percentage. In clients without UI, poll get_job at a measured interval (at least five seconds) and report only meaningful milestones, attention requests and final outcome. Never claim acceptance, elapsed time, or queued-command percentage means motion completed: only finished confirms completion. Never retry with a new job ID after uncertain Start; query the existing ID. Simulation never proves physical support. Machine profiles are experimental pending physical acceptance.";

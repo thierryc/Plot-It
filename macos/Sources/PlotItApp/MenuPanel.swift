@@ -14,10 +14,11 @@ struct MenuPanel: View {
                         .frame(width: 36, height: 36)
                     Text("PlotIt").font(.headline)
                     Spacer(minLength: 12)
-                    PlotterConnectionToggle(model: model)
+                    PlotterConnectionButton(model: model)
+                        .modifier(ConnectionGlassButton(prominent: model.connected))
                 }
                 if let job = model.status?.lastJob {
-                    JobCard(job: job, active: model.active,
+                    JobCard(job: job, active: model.status?.drawingActive == true,
                             elapsedMs: model.status?.runner?.jobId == job.id ? model.status?.runner?.elapsedMs : nil,
                             progress: model.status?.runner?.jobId == job.id ? model.status?.runner?.progress : nil)
                 }
@@ -25,7 +26,13 @@ struct MenuPanel: View {
                     Button("Set Drawing Origin…", systemImage: "scope") { showSetup() }
                         .buttonStyle(.borderless).font(.callout)
                 }
-                if model.active { PlotControls(model: model) }
+                if let pencil = model.status?.runner?.pencilSetup, pencil.active {
+                    Button("Stop Pencil Setup", systemImage: "stop.fill", role: .destructive) {
+                        Task { await model.perform("control", ["action": "stop"]) }
+                    }
+                    .disabled(model.busy || pencil.phase == "stopping")
+                    .modifier(ConnectionGlassButton())
+                } else if model.active { PlotControls(model: model) }
                 if let error = model.error {
                     HStack(alignment: .top, spacing: 8) {
                         Label(error, systemImage: "exclamationmark.circle").font(.caption)
@@ -48,7 +55,7 @@ struct MenuPanel: View {
                             .disabled(!updater.enabled || (!updater.canCheck && !updater.installationRequested))
                             .modifier(ConnectionGlassButton())
                     }
-                    MenuPanelMoreButton(updater: updater, openAbout: openAbout)
+                    MenuPanelMoreButton(model: model, updater: updater, openAbout: openAbout)
                 }.controlSize(.regular)
             }.padding(18).frame(width: 336)
         }
@@ -63,10 +70,26 @@ struct MenuPanel: View {
 
 /// A button-style menu has a compact intrinsic size instead of a full-width popup field.
 struct MenuPanelMoreButton: View {
+    let model: CompanionModel
     var updater: AppUpdater? = nil
     var openAbout: () -> Void = {}
     var body: some View {
         Menu {
+            if model.connected && !model.active {
+                Button("Return to Origin", systemImage: "arrow.uturn.backward") {
+                    Task { await model.returnToOrigin() }
+                }
+                .disabled(!model.canReturnToOrigin)
+                Button("Load Paper", systemImage: "doc") {
+                    Task { await model.loadPaper() }
+                }
+                .disabled(!model.canLoadPaper)
+                Button("Release Motors", systemImage: "lock.open") {
+                    Task { await model.releaseMotors() }
+                }
+                .disabled(!model.canReleaseMotors)
+                Divider()
+            }
             Button("About & Help…", systemImage: "info.circle") {
                 openAbout()
                 NSApplication.shared.activate(ignoringOtherApps: true)
@@ -90,26 +113,34 @@ struct MenuPanelMoreButton: View {
         .fixedSize()
         .frame(width: 32, height: 32)
         .accessibilityLabel("More")
-        .help("About, updates and Quit")
+        .help(model.connected && !model.active ? "Plotter actions, help, updates and Quit" : "About, updates and Quit")
     }
 }
 
-struct PlotterConnectionToggle: View {
+struct PlotterConnectionButton: View {
     let model: CompanionModel
+
+    private var title: String {
+        model.connected ? "Disconnect Plotter" : "Connect Plotter"
+    }
+
     var body: some View {
-        Toggle(isOn: Binding(get: { model.connected }, set: { connected in
-            Task { await model.setConnection(connected) }
-        })) {
-            HStack(spacing: 6) {
-                if model.connectionChanging { ProgressView().controlSize(.mini) }
-                Text(model.connected ? "Disconnect" : "Connect")
+        Button {
+            let connect = !model.connected
+            Task { await model.setConnection(connect) }
+        } label: {
+            if model.connectionChanging {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini).accessibilityHidden(true)
+                    Text(model.connected ? "Disconnecting…" : "Connecting…")
+                }
+            } else {
+                Text(title)
             }
         }
-        .toggleStyle(.button).tint(.plotItMagenta)
-        .modifier(ConnectionGlassButton(prominent: model.connected))
         .disabled(!model.canChangeConnection)
-        .accessibilityLabel("Plotter connection")
         .accessibilityValue(model.connected ? "Connected" : "Disconnected")
+        .accessibilityIdentifier("plotter-connection")
         .help(model.connectionHelp)
     }
 }

@@ -4,6 +4,28 @@ import Sparkle
 
 final class ModelsTests: XCTestCase {
     @MainActor
+    func testPencilCountdownAdvancesOnceAndIgnoresCancelledOrReplacedTimers() {
+        let editor = MachineEditor()
+        let start = ContinuousClock.now
+        let advance = PencilCornerAdvance(corner: .topRight, started: start)
+        XCTAssertEqual(PencilCorner.allCases.compactMap(\.next), [.topRight, .bottomRight, .bottomLeft])
+        XCTAssertEqual(advance.progress(at: start - .seconds(1)), 0)
+        XCTAssertEqual(advance.progress(at: start + .milliseconds(2500)), 0.5)
+        XCTAssertEqual(advance.progress(at: advance.deadline + .seconds(1)), 1)
+
+        editor.pencilAdvance = advance
+        XCTAssertNil(editor.takePencilAdvance(advance, at: start + .seconds(4)))
+        editor.pencilAdvance = nil
+        XCTAssertNil(editor.takePencilAdvance(advance, at: advance.deadline))
+
+        let replacement = PencilCornerAdvance(corner: .bottomRight, started: start + .seconds(1))
+        editor.pencilAdvance = replacement
+        XCTAssertNil(editor.takePencilAdvance(advance, at: replacement.deadline))
+        XCTAssertEqual(editor.takePencilAdvance(replacement, at: replacement.deadline), .bottomRight)
+        XCTAssertNil(editor.takePencilAdvance(replacement, at: replacement.deadline))
+    }
+
+    @MainActor
     func testSparkleDefaultsAndExplicitDisabledChoicePersistWithoutStartingUpdater() throws {
         let identifier = "cx.ap.plotit.tests.\(UUID().uuidString)"
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("\(identifier).app")
@@ -122,6 +144,83 @@ final class ModelsTests: XCTestCase {
         XCTAssertFalse(editor.validPaper)
         XCTAssertEqual(editor.customWidth, "")
     }
+    @MainActor
+    func testPenHeightEntryUpdatesTheDraftAndSliderClearsInvalidText() {
+        let editor = MachineEditor()
+        let saved = CompanionStatus(version: "0.1.0", configured: true, config: Machine(), armed: false, agents: [], preparing: false)
+        editor.receive(saved)
+        let decimal = Locale.current.decimalSeparator ?? "."
+        editor.editPenHeight(.up, text: "29\(decimal)42")
+        XCTAssertEqual(editor.draft.penUp, 29.42)
+        XCTAssertTrue(editor.needsSave)
+        editor.finishPenHeightEdit(.up)
+        XCTAssertNil(editor.validationMessage)
+
+        editor.editPenHeight(.down, text: "101")
+        editor.finishPenHeightEdit(.down)
+        editor.receive(saved)
+        XCTAssertEqual(editor.penHeightText(.down, editing: false), "101")
+        XCTAssertEqual(editor.draft.penDown, 60)
+        XCTAssertNotNil(editor.validationMessage)
+
+        editor.slidePenHeight(.down, value: 51.68)
+        XCTAssertEqual(editor.draft.penDown, 51.68)
+        XCTAssertEqual(editor.penHeightText(.down, editing: false), "51\(decimal)68")
+        XCTAssertNil(editor.validationMessage)
+
+        editor.editPenHeight(.up, text: "")
+        editor.receive(saved, force: true)
+        XCTAssertEqual(editor.draft.penUp, 50)
+        XCTAssertFalse(editor.hasChanges)
+        XCTAssertNil(editor.validationMessage)
+    }
+
+    func testPenHeightParserAcceptsDecimalPercentages() {
+        let en = Locale(identifier: "en_US")
+        let fr = Locale(identifier: "fr_FR")
+        XCTAssertEqual(PenHeight.parse("0", locale: en), 0)
+        XCTAssertEqual(PenHeight.parse("100", locale: en), 100)
+        XCTAssertEqual(PenHeight.parse(" 51.68% ", locale: en), 51.68)
+        XCTAssertEqual(PenHeight.parse("29,42 %", locale: fr), 29.42)
+        for text in ["", "-1", "100.01", "NaN", "51%%", "51 mm", "12 34"] {
+            XCTAssertNil(PenHeight.parse(text, locale: en), text)
+        }
+    }
+
+    @MainActor
+    func testReturnToOriginRequiresIdleConnectedPlotterAndAnOrigin() {
+        let model = CompanionModel()
+        model.isPreview = true
+        model.serviceAvailable = true
+        model.status = CompanionStatus(version: "0.1.0", configured: true, config: Machine(), armed: true,
+            runner: RunnerSnapshot(connected: true, status: "idle", origin: "unset", motorsOn: true), agents: [], preparing: false)
+        XCTAssertFalse(model.canReturnToOrigin)
+        XCTAssertTrue(model.canReleaseMotors)
+        model.status?.runner?.origin = "explicit"
+        XCTAssertTrue(model.canReturnToOrigin)
+        XCTAssertFalse(model.canLoadPaper)
+        model.status?.paperLoadingPosition = PaperLoadingPosition(x: 120, y: 5)
+        XCTAssertTrue(model.canLoadPaper)
+        model.status?.runner?.status = "running"
+        XCTAssertFalse(model.canReturnToOrigin)
+        XCTAssertFalse(model.canLoadPaper)
+        XCTAssertFalse(model.canReleaseMotors)
+        model.status?.runner?.status = "idle"
+        model.busy = true
+        XCTAssertFalse(model.canReturnToOrigin)
+        XCTAssertFalse(model.canReleaseMotors)
+        model.busy = false
+        model.setupHasChanges = true
+        XCTAssertFalse(model.canReturnToOrigin)
+        model.setupHasChanges = false
+        model.status?.runner?.motorsOn = false
+        XCTAssertFalse(model.canReleaseMotors)
+        model.status?.runner?.motorsOn = true
+        model.status?.runner?.connected = false
+        XCTAssertFalse(model.canReturnToOrigin)
+        XCTAssertFalse(model.canReleaseMotors)
+    }
+
     func testCustomPaperDimensionsRejectInvalidOrIncompleteInput() {
         XCTAssertEqual(PaperDimension.parse("215.9"), 215.9)
         XCTAssertEqual(PaperDimension.parse(" 297 "), 297)

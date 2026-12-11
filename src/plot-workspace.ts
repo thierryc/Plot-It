@@ -26,6 +26,8 @@ import { buildBoundsPreview } from './bounds-preview';
 import { MotionComparisonPreview } from './motion-comparison';
 import { dynamicUnavailable, motionComparisonUnavailable } from './motion-comparison-data';
 import { powerStatusLabel } from './ebb-power';
+import { PencilSetupPanel } from './ui/pencil-setup';
+import pencilStyle from './ui/app/pencil-setup.module.css';
 
 const clock = (time: number) => `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`;
 export type PlotSessionState = 'choosing' | 'planning' | 'ready' | 'running' | 'pausing' | 'paused' | 'tool-change' | 'stopping' | 'returning' | 'finished' | 'stopped' | 'error';
@@ -73,6 +75,7 @@ export class PlotWorkspace {
   private notice = '';
   private rate = 1;
   private closed = false;
+  private pencilDialog?: HTMLDialogElement;
   private readonly settings: PlotSettings;
   private preferences: PenPreferences;
 
@@ -104,11 +107,11 @@ export class PlotWorkspace {
     void this.prepare();
     this.releaseConnection = this.connection.subscribe(() => this.connectionChanged());
     void this.connection.discover();
-    if (this.connectionTarget === 'network' && this.network?.active) void this.attachNetworkJob();
+    if (this.connectionTarget === 'network' && this.network?.drawingActive) void this.attachNetworkJob();
   }
 
   private async attachNetworkJob(): Promise<void> {
-    if (!this.network?.active || this.executing || this.attaching) return;
+    if (!this.network?.drawingActive || this.executing || this.attaching) return;
     this.closeComparison();
     this.attaching = true;
     ++this.revision; this.job?.cancel(); this.job = null; this.task = undefined;
@@ -140,7 +143,7 @@ export class PlotWorkspace {
       if (this.destination === 'network') this.notice = this.network?.networkConnected ? 'Server connected, but the EBB is unavailable. Check the interrupted job before restarting.' : 'Network feedback unavailable. Reconnect to check the current job state.';
       else this.error = 'The plotter disconnected. Reconnect and prepare a new job.';
     } else if (this.destination === 'network' && this.network?.networkConnected) this.notice = '';
-    if (this.destination === 'network' && this.network?.active && !this.executing && !this.attaching) void this.attachNetworkJob();
+    if (this.destination === 'network' && this.network?.drawingActive && !this.executing && !this.attaching) void this.attachNetworkJob();
     const firmware=this.plotter.firmwareLabel||this.settings.motionFirmware||'3.1.7';
     if(this.preparedFirmware&&firmware!==this.preparedFirmware&&!this.executing&&!this.attaching){void this.prepare();return;}
     this.render();
@@ -266,6 +269,30 @@ export class PlotWorkspace {
     }
   }
 
+  private openPencilSetup(): void {
+    const plotter = this.plotter;
+    if (this.locked || !plotter.originAvailable || (this.connectionTarget === 'network' && !this.network?.hasControl)) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = pencilStyle.dialog!;
+    dialog.setAttribute('aria-labelledby', 'pencil-setup-title');
+    dialog.innerHTML = '<h2 id="pencil-setup-title">Pencil Setup</h2><section data-pencil-controls aria-labelledby="pencil-setup-title"></section><button type="button" data-pencil-close>Close</button>';
+    const controls = dialog.querySelector<HTMLElement>('[data-pencil-controls]')!;
+    const panel = new PencilSetupPanel(controls, command => plotter.controlPencilSetup(command,
+      { width: this.documentState.paper.width, height: this.documentState.paper.height, margin: this.settings.margin },
+      this.settings));
+    dialog.querySelector('[data-pencil-close]')!.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => {
+      panel.destroy();
+      this.pencilDialog = undefined;
+      dialog.remove();
+      this.panel.querySelector<HTMLElement>('[data-plot-action="pencil-setup"]')?.focus();
+    }, { once: true });
+    this.pencilDialog = dialog;
+    this.root.append(dialog);
+    panel.setReady(true);
+    dialog.showModal();
+  }
+
   private async manual(action: string): Promise<void> {
     if (this.comparison || !supportsHardwareProfile(this.settings.profile)) return;
     const pen = action === 'pen-up' || action === 'pen-down';
@@ -318,6 +345,7 @@ export class PlotWorkspace {
     if (action === 'machine-log') {
       this.downloadMachineLog(); return;
     }
+    if (action === 'pencil-setup') { this.openPencilSetup(); return; }
     if (action === 'cancel-plan') { this.cancelPlanning(); return; }
     if (action === 'connect') { void this.connect(); return; }
     if (action === 'disconnect') { void this.disconnect(); return; }
@@ -397,7 +425,7 @@ export class PlotWorkspace {
     if (input.matches('[data-plot-destination]')) {
       this.connection.select(input.value);
       this.destination = this.connectionTarget;
-      if (this.destination === 'network' && this.network?.active) void this.attachNetworkJob();
+      if (this.destination === 'network' && this.network?.drawingActive) void this.attachNetworkJob();
       else void this.prepare();
       return;
     }
@@ -577,6 +605,7 @@ export class PlotWorkspace {
   destroy(): void {
     if (!this.canLeave || this.closed) return;
     this.closeComparison();
+    this.pencilDialog?.close();
     this.penCounter.destroy();
     this.releaseConnection();
     this.closed = true; if (this.elapsedTimer) clearInterval(this.elapsedTimer); ++this.revision; this.job?.cancel(); this.simulation?.destroy(); this.live?.destroy(); this.visual?.destroy();

@@ -77,7 +77,7 @@ export class PlotterError extends Error {
 export type JobState = 'idle' | 'starting' | 'running' | 'pausing' | 'paused' | 'tool-change' | 'stopping' | 'returning' | 'finished' | 'stopped' | 'cancelled' | 'failed';
 export interface PenConfirmation { penState: 'unknown' | 'up' | 'down'; penHeight?: number }
 export interface SessionEvent {
-  kind: 'state' | 'record' | 'record-range' | 'exchange' | 'position' | 'timing-extension' | 'queue-diagnostic' | 'telemetry' | 'pen-confirmation'; timeMs: number;
+  kind: 'state' | 'record' | 'record-range' | 'exchange' | 'position' | 'timing-extension' | 'queue-diagnostic' | 'telemetry' | 'pen-confirmation' | 'pencil-setup'; timeMs: number;
   /** Authoritative feeder observation, independent of compiled record settlement. */
   penConfirmation?: PenConfirmation;
   droppedDiagnostics?:number;

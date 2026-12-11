@@ -13,6 +13,23 @@ import { validateSettings, validateJob } from './network-protocol';
 const settings = {...initialState.settings,machineRotation:0 as const};
 const stroke = [{tool:'#000000',points:[{x:10,y:20},{x:40,y:20},{x:40,y:60}]}];
 
+it('allows a confirmed negative paper-loading move on a bounded, rotated profile', async () => {
+  const machine = { ...settings, profile: 'axidraw' as const, machineRotation: 90 as const };
+  const { transport } = fakeTransport('3.1.7');
+  const plotter = new PlotterCore(transport, { sleep: async () => {} });
+  plotter.configurePen(machine);
+  await plotter.connect();
+  await plotter.setOrigin(machine.profile);
+  const destination = { x: -5, y: -10 }, paper = { width: 100, height: 120 };
+  expect(await plotter.paperLoadingPosition({ action: 'move', destination }, paper, machine)).toEqual({ confirmation: destination });
+  expect(await plotter.paperLoadingPosition({ action: 'move', destination, confirmedPosition: destination }, paper, machine))
+    .toEqual({ position: destination });
+  await plotter.returnToOrigin(machine);
+  await plotter.jog(destination, machine);
+  expect(await plotter.paperLoadingPosition({ action: 'read' }, paper, machine)).toEqual({ position: { x: 0, y: 0 } });
+  await plotter.disconnect();
+});
+
 describe('adjustable pen timing',()=>{
   it('keeps working defaults and converts independent rates to SC increments',()=>{
     expect(penTimingSettings()).toEqual({penRateRaise:75,penRateLower:50,penDelayUpMs:150,penDelayDownMs:0,penReloadWaitMs:0,penTimingModel:'ebb-pulse-v1'});

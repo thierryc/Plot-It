@@ -27,6 +27,185 @@ async function waitFor<T>(read: () => Promise<T>, done: (v: T) => boolean) {
   }
 }
 describe("local companion integration", () => {
+  it("saves the observed paper-loading position and recalls it with the pen raised", async () => {
+    const directory = await mkdtemp("/tmp/pi-paper-position-");
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const socketDirectory = join(directory, "sock");
+    const machine = { ...defaultMachine, profile: "xylodraw", widthMm: 20, heightMm: 30 };
+    await atomicJson(join(directory, "machine.json"), machine);
+    const virtual = fakeTransport("3.1.7");
+    const hardware = await startRunner({ directory: join(directory, "jobs"),
+      socketDirectory: join(socketDirectory, "runner"), core: new PlotterCore(virtual.transport, { sleep: async () => {} }) });
+    cleanup.push(() => hardware.close());
+    const runner = new RunnerClient(join(socketDirectory, "runner/control.sock"), join(socketDirectory, "runner/telemetry.sock"));
+    await runner.ready();
+    let service = await startCompanion({ directory, socketDirectory, resources: resolve("."), runner, home: directory,
+      assetRoot: resolve("."), workerPath: resolve("dist-companion/worker.mjs") });
+    cleanup.push(() => service.close());
+
+    const session = "native";
+    const paper = (operation: string, extra = {}) => service.handleUI("paper_loading_position", {
+      session, operation, expectedConfigDigest: digest, ...extra,
+    });
+    await service.handleUI("heartbeat", { session });
+    const { configDigest: digest } = await service.status();
+    await service.handleUI("connect", { session });
+    await waitFor(service.status, status => status.runner?.connected === true && !!status.controlBlocker?.includes("origin"));
+    await expect(paper("read")).rejects.toThrow(/origin/);
+    await service.handleUI("origin", { session });
+    await waitFor(service.status, status => status.armed);
+    await expect(paper("move")).rejects.toThrow(/Save a paper-loading position/);
+    await expect(paper("jog", { delta: { x: 26, y: 0 } })).rejects.toThrow(/Invalid carriage step/);
+    expect(await paper("read")).toEqual({ position: { x: 0, y: 0 } });
+    expect(await paper("jog", { delta: { x: 25, y: 0 } })).toEqual({ position: { x: 20, y: 0 } });
+    expect(await paper("jog", { delta: { x: 0, y: 10 } })).toEqual({ position: { x: 20, y: 10 } });
+
+    const beforeSave = virtual.commands.length;
+    expect(await paper("save")).toEqual({ position: { x: 20, y: 10 } });
+    expect(virtual.commands.slice(beforeSave).some(command => command.startsWith("SM,"))).toBe(false);
+    expect((await service.status()).paperLoadingPosition).toEqual({ x: 20, y: 10 });
+    expect((await service.status()).configDigest).toBe(digest);
+    await service.handleUI("return_origin", { session });
+    expect(await paper("read")).toEqual({ position: { x: 0, y: 0 } });
+    await service.handleUI("pen", { session, down: true });
+    const beforeMove = virtual.commands.length;
+    expect(await paper("move")).toEqual({ position: { x: 20, y: 10 } });
+    const motion = virtual.commands.slice(beforeMove);
+    const lift = motion.findIndex(command => command.startsWith("SP,1,") || command.startsWith("SP,2,"));
+    expect(lift).toBeGreaterThanOrEqual(0);
+    expect(motion.findIndex(command => command.startsWith("SM,"))).toBeGreaterThan(lift);
+    expect((await service.status()).runner?.origin).toBe("explicit");
+
+    const artwork = await service.handleMcp("create_artwork", {
+      source: { kind: "paths", paths: [{ points: [{ x: 11, y: 12 }, { x: 12, y: 12 }] }] },
+    });
+    for (const copies of [1, 2]) {
+      const job = await service.handleMcp("prepare_job", { artwork: [{ id: artwork.id }], copies });
+      const pending = await waitFor(() => service.handleMcp("get_job", { id: job.id }),
+        result => result.status !== "preparing");
+      expect(pending.status).toBe("pending");
+      await service.handleMcp("start_job", { id: job.id });
+      const finished = await waitFor(service.status,
+        status => status.runner?.jobId === job.id && status.runner.status === "finished");
+      expect(finished.runner).toMatchObject({ motorsOn: true, origin: "explicit" });
+      expect(await paper("move")).toEqual({ position: { x: 20, y: 10 } });
+    }
+
+    await service.handleUI("return_origin", { session });
+    const delta = { x: -25, y: 0 };
+    const negative = { x: -20, y: 0 };
+    const beforeNegative = virtual.commands.length;
+    expect(await paper("jog", { delta })).toEqual({ confirmation: negative });
+    expect(await paper("jog", { delta, confirmedPosition: { x: -19, y: 0 } })).toEqual({ confirmation: negative });
+    expect(await paper("read")).toEqual({ position: { x: 0, y: 0 } });
+    expect(virtual.commands.slice(beforeNegative).some(command => command.startsWith("SM,"))).toBe(false);
+    expect(await paper("jog", { delta, confirmedPosition: negative })).toEqual({ position: negative });
+    expect(await paper("save")).toEqual({ confirmation: negative });
+    expect((await service.status()).paperLoadingPosition).toEqual({ x: 20, y: 10 });
+    expect(await paper("save", { confirmedPosition: negative })).toEqual({ position: negative });
+
+    await service.handleUI("return_origin", { session });
+    await service.handleUI("pen", { session, down: true });
+    const beforeRecall = virtual.commands.length;
+    expect(await paper("move")).toEqual({ confirmation: negative });
+    expect(virtual.commands.slice(beforeRecall).some(command => /^(SM|SP),/.test(command))).toBe(false);
+    expect(await paper("move", { confirmedPosition: negative })).toEqual({ position: negative });
+    const recall = virtual.commands.slice(beforeRecall);
+    const recallLift = recall.findIndex(command => command.startsWith("SP,1,") || command.startsWith("SP,2,"));
+    expect(recallLift).toBeGreaterThanOrEqual(0);
+    expect(recall.findIndex(command => command.startsWith("SM,"))).toBeGreaterThan(recallLift);
+    expect((await service.status()).runner?.origin).toBe("explicit");
+
+    await service.handleUI("pen", { session, down: true });
+    const beforeRelease = virtual.commands.length;
+    await service.handleUI("release_motors", { session });
+    const released = await waitFor(service.status,
+      status => status.runner?.motorsOn === false && status.runner.origin === "unset");
+    expect(released.runner.connected).toBe(true);
+    expect(released.armed).toBe(false);
+    expect(released.paperLoadingPosition).toEqual(negative);
+    const releaseCommands = virtual.commands.slice(beforeRelease);
+    const releaseLift = releaseCommands.findIndex(command => command.startsWith("SP,1,") || command.startsWith("SP,2,"));
+    expect(releaseLift).toBeGreaterThanOrEqual(0);
+    expect(releaseCommands.indexOf("EM,0,0")).toBeGreaterThan(releaseLift);
+    expect(releaseCommands.some(command => command.startsWith("SM,"))).toBe(false);
+
+    await service.close();
+    const offline = { snapshot: null, close() {} } as unknown as RunnerClient;
+    service = await startCompanion({ directory, socketDirectory, resources: resolve("."), runner: offline, home: directory });
+    expect((await service.status()).paperLoadingPosition).toEqual(negative);
+    await service.handleUI("heartbeat", { session });
+    await service.handleUI("save_machine", { session, config: { ...machine, rotation: 180 }, expectedConfigDigest: digest });
+    expect((await service.status()).paperLoadingPosition).toBeNull();
+  });
+
+  it("uses the saved paper and the same pencil session for the MCP card and native controls", async () => {
+    const directory = await mkdtemp("/tmp/pi-pencil-svc-");
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    await atomicJson(join(directory, "machine.json"), defaultMachine);
+    const fake = {
+      snapshot: { connected: true, origin: "explicit", status: "idle", pencilSetup: undefined as unknown },
+      close() {},
+      request: vi.fn(async () => ({ ok: true, value: fake.snapshot.pencilSetup })),
+    };
+    const service = await startCompanion({ directory, socketDirectory: join(directory, "sock"), resources: resolve("."),
+      runner: fake as unknown as RunnerClient, home: directory });
+    cleanup.push(() => service.close());
+    const command = { action: "start", id: "test-pencil", corner: "bottom-left" };
+    await expect(service.handleMcp("pencil_setup", { command })).rejects.toThrow(/Open PlotIt/);
+    await service.handleUI("heartbeat", { session: "native" });
+    await expect(service.handleMcp("pencil_setup", { command })).rejects.toThrow(/changed/);
+    const { configDigest } = await service.status();
+    const current = { id: command.id, corner: command.corner, height: 51, phase: "spiral" };
+    fake.request.mockResolvedValueOnce({ ok: true, value: current });
+    expect(await service.handleMcp("pencil_setup", { command, expectedConfigDigest: configDigest }))
+      .toEqual({ pencilSetup: current });
+    expect(fake.request).toHaveBeenCalledWith(expect.objectContaining({
+      action: "pencil-setup", pencil: command, paper: expect.objectContaining({ width: defaultMachine.widthMm, height: defaultMachine.heightMm }),
+    }));
+    fake.snapshot.pencilSetup = current;
+    await expect(service.handleUI("release_motors", { session: "native" })).rejects.toThrow(/settled/);
+    expect(await service.handleMcp("pencil_setup", { command: { action: "status", id: command.id } }))
+      .toEqual({ pencilSetup: current });
+    await expect(service.handleMcp("configure_plotter", { settings: {} })).rejects.toThrow(/settled/);
+    const stop = { action: "stop", id: command.id, recordHeight: true };
+    await service.handleUI("pencil_setup", { session: "native", command: stop });
+    expect(fake.request).toHaveBeenLastCalledWith(expect.objectContaining({ action: "pencil-setup", pencil: stop }));
+  });
+
+  it("saves a recorded height without disconnecting and requires an origin before returning", async () => {
+    const directory = await mkdtemp("/tmp/pi-pencil-settings-");
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    await atomicJson(join(directory, "machine.json"), defaultMachine);
+    const fake = {
+      snapshot: { connected: true, origin: "unset", status: "idle" },
+      close() {},
+      request: vi.fn(async () => ({ ok: true, value: {} })),
+    };
+    const service = await startCompanion({ directory, socketDirectory: join(directory, "sock"), resources: resolve("."),
+      runner: fake as unknown as RunnerClient, home: directory });
+    cleanup.push(() => service.close());
+    const session = "native";
+    await service.handleUI("heartbeat", { session });
+    await expect(service.handleUI("return_origin", { session })).rejects.toThrow(/origin/);
+    fake.snapshot.origin = "explicit";
+    const { configDigest } = await service.status();
+    await expect(service.handleUI("apply_pencil_height", {
+      session, height: defaultMachine.penUp, expectedConfigDigest: configDigest,
+    })).rejects.toThrow(/Lower the pencil/);
+    const height = 54.75;
+    await service.handleUI("apply_pencil_height", { session, height, expectedConfigDigest: configDigest });
+    expect(JSON.parse(await readFile(join(directory, "machine.json"), "utf8")).penDown).toBe(height);
+    expect(fake.request).not.toHaveBeenCalled();
+    expect((await service.status()).runner).toMatchObject({ origin: "explicit", connected: true });
+    await expect(service.handleUI("apply_pencil_height", { session, height, expectedConfigDigest: configDigest }))
+      .rejects.toThrow(/settings changed/);
+    await service.handleUI("return_origin", { session });
+    expect(fake.request).toHaveBeenCalledWith(expect.objectContaining({
+      action: "return-origin", settings: expect.objectContaining({ penDown: height }),
+    }));
+  });
+
   it("reserves updates atomically and restores connection-based control on native recovery", async () => {
     const directory = await mkdtemp("/tmp/pi-update-svc-");
     cleanup.push(() => rm(directory, { recursive: true, force: true }));
@@ -253,7 +432,8 @@ describe("local companion integration", () => {
       cleanup.push(() => client.close());
       const advertised = (await client.listTools()).tools;
       expect(advertised.map(tool => tool.name)).toContain("prepare_pen_height_sheet");
-      expect(advertised).toHaveLength(17);
+      const pencilTool = advertised.find(t => t.name === "pencil_setup");
+      expect(pencilTool?._meta?.ui).toEqual(name === "claude-code-test" ? { resourceUri: SETUP_URI, visibility: ["app"] } : undefined);
       expect(advertised.find(t => t.name === "show_plot_progress")?._meta?.ui).toEqual(name === "claude-code-test" ? { resourceUri: PROGRESS_URI } : undefined);
     }
     const call = async (

@@ -39,6 +39,82 @@ final class CompanionModel {
         connectionChanging = true; defer { connectionChanging = false }
         await perform(connected ? "connect" : "disconnect")
     }
+    var canReturnToOrigin: Bool {
+        connected && armed && status?.ready == true && !active && !busy && !connectionChanging &&
+        !setupHasChanges && !updateReservationGranted && !waitingToQuit
+    }
+    func returnToOrigin() async {
+        guard canReturnToOrigin else { return }
+        await perform("return_origin", success: "Returned to the drawing origin.")
+    }
+    var canLoadPaper: Bool { canReturnToOrigin && status?.paperLoadingPosition != nil }
+    var canReleaseMotors: Bool {
+        connected && status?.runner?.motorsOn == true && !active && !busy && !connectionChanging &&
+        !updateReservationGranted && !waitingToQuit
+    }
+    func releaseMotors() async {
+        guard canReleaseMotors else { return }
+        await perform("release_motors", success: "Motors released. Set the drawing origin before moving or plotting again.")
+    }
+
+    enum PaperLoadingCommand {
+        case read, jog(x: Double, y: Double), save, move
+
+        var parameters: [String: Any] {
+            switch self {
+            case .read: ["operation": "read"]
+            case let .jog(x, y): ["operation": "jog", "delta": ["x": x, "y": y]]
+            case .save: ["operation": "save"]
+            case .move: ["operation": "move"]
+            }
+        }
+    }
+
+    func paperLoadingPosition(_ command: PaperLoadingCommand) async throws -> PaperLoadingPosition? {
+        guard canReturnToOrigin, !isPreview, let digest = status?.configDigest else {
+            throw CompanionError.message("Connect the plotter and set the drawing origin first.")
+        }
+        busy = true
+        defer { busy = false }
+        struct Reply: Decodable {
+            var position: PaperLoadingPosition?
+            var confirmation: PaperLoadingPosition?
+        }
+        var parameters = command.parameters
+        parameters["expectedConfigDigest"] = digest
+        let data = try await client.request("paper_loading_position", parameters)
+        var response = try JSONDecoder().decode(Reply.self, from: data)
+        if let destination = response.confirmation {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Negative paper-loading position"
+            let action: String
+            if case .save = command { action = "Save Position" } else { action = "Move Carriage" }
+            alert.informativeText = "\(destination.coordinates) is beyond the drawing origin on at least one axis. Check that the carriage has enough clearance and the path is free of clips or obstructions."
+            alert.addButton(withTitle: action).keyEquivalent = ""
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1B}"
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            parameters["confirmedPosition"] = ["x": destination.x, "y": destination.y]
+            let confirmed = try await client.request("paper_loading_position", parameters)
+            response = try JSONDecoder().decode(Reply.self, from: confirmed)
+        }
+        guard let position = response.position else {
+            throw CompanionError.message("The paper-loading position changed. Try again and review the new coordinates.")
+        }
+        await refresh()
+        return position
+    }
+
+    func loadPaper() async {
+        guard canLoadPaper else { return }
+        do {
+            guard try await paperLoadingPosition(.move) != nil else { return }
+            error = nil
+            notice = "Moved to the paper-loading position."
+        } catch { self.error = error.localizedDescription }
+    }
+
     var connectionHelp: String {
         if active { return "Finish or stop the drawing before disconnecting." }
         if setupHasChanges && !connected { return "Save or discard setup changes first." }
@@ -128,6 +204,14 @@ final class CompanionModel {
         guard !busy, !isPreview, !updateReservationGranted else { return false }; busy = true; defer { busy = false }
         do { _ = try await client.request(action, params); error = nil; notice = success; await refresh(); return true } catch { self.error = error.localizedDescription; return false }
     }
+    func pencilSetup(_ command: [String: Any], expectedDigest: String? = nil) async throws -> PencilSetupStatus? {
+        guard !isPreview else { return nil }
+        struct Reply: Decodable { var pencilSetup: PencilSetupStatus? }
+        var parameters: [String: Any] = ["command": command]
+        if let expectedDigest { parameters["expectedConfigDigest"] = expectedDigest }
+        let data = try await client.request("pencil_setup", parameters)
+        return try JSONDecoder().decode(Reply.self, from: data).pencilSetup
+    }
     func refresh() async { guard !isPreview else { return }; if let data = try? await client.request("status"), let next = try? JSONDecoder().decode(CompanionStatus.self, from: data) { status = next; updateActivity() } }
     func loadAgents() async {
         if isPreview { return }
@@ -194,6 +278,11 @@ final class CompanionModel {
             return
         }
         if !active { Task { await finishQuit() }; return }
+        if status?.runner?.pencilSetup?.active == true {
+            waitingToQuit = true
+            Task { await perform("suspend_control") }
+            return
+        }
         let alert = NSAlert(); alert.messageText = "A drawing is still running"; alert.informativeText = "Keep PlotIt open until it finishes, or stop the drawing before quitting."
         alert.addButton(withTitle: "Wait and Quit"); alert.addButton(withTitle: "Stop and Quit"); alert.addButton(withTitle: "Keep PlotIt Open")
         switch alert.runModal() {

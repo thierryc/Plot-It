@@ -8,6 +8,7 @@ import { buildMotionPlan, motionPlanFromProgram, type MotionPlan } from './motio
 import { initialState, type AppState } from './model';
 import { defaultPens } from './pens';
 import { checkpointAt, resumeAtDistance } from '@thierryc/plotter-core';
+import type { PencilSetupStatus } from '@thierryc/plotter-core';
 import type { TaskProgress } from './task-progress';
 import { eventSignal, indexPenCounts } from './plot-signals';
 const mocks = vi.hoisted(() => ({ prepare: vi.fn() }));
@@ -66,6 +67,52 @@ beforeEach(() => {
 afterEach(async () => { workspace?.destroy(); await flush(); root.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); mocks.prepare.mockReset(); });
 
 describe('Plot sidebar preparation and recovery', () => {
+  it('opens Pencil Setup and sends corner, arrow-key and Space controls from the plot workspace', async () => {
+    const prototype = HTMLDialogElement.prototype;
+    const nativeShow = prototype.showModal, nativeClose = prototype.close;
+    prototype.showModal ??= function () { this.open = true; };
+    prototype.close ??= function () { this.open = false; this.dispatchEvent(new Event('close')); };
+    open(true);
+    vi.spyOn(plotter, 'hasOrigin').mockReturnValue(true);
+    vi.spyOn(plotter, 'originAvailable', 'get').mockReturnValue(true);
+    jobs[0]!.resolve(plan());
+    await flush();
+    const control = vi.spyOn(plotter, 'controlPencilSetup').mockImplementation(async command => ({
+      id: command.id, corner: 'bottom-right', phase: command.action === 'stop' ? 'stopped' : 'spiral',
+      height: command.action === 'input' && command.down ? 52.5 : 52,
+    } satisfies PencilSetupStatus));
+    button('pencil-setup').click();
+    const dialog = root.querySelector('dialog')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelectorAll('[data-corner]')).toHaveLength(4);
+    dialog.querySelector<HTMLButtonElement>('[data-corner="bottom-right"]')!.click();
+    dialog.querySelector<HTMLButtonElement>('[data-pencil-start]')!.click();
+    await flush();
+    const keys = (type: string, key: string, repeat = false) => {
+      dialog.querySelector('[data-pencil-stop]')!.dispatchEvent(new KeyboardEvent(type, { key, repeat, bubbles: true, cancelable: true }));
+    };
+    keys('keydown', 'ArrowDown');
+    await flush();
+    expect(dialog.querySelector('[data-pencil-height]')!.textContent).toBe('52.5%');
+    keys('keyup', 'ArrowDown');
+    keys('keydown', 'ArrowUp');
+    keys('keydown', 'ArrowUp', true);
+    keys('keydown', ' ');
+    await flush();
+    const commands = control.mock.calls.map(([command]) => command);
+    expect(commands).toMatchObject([
+      { action: 'start', corner: 'bottom-right' },
+      { action: 'input', down: true, raises: 0 },
+      { action: 'input', down: false, raises: 0 },
+      { action: 'input', down: false, raises: 1 },
+      { action: 'stop' },
+    ]);
+    expect(dialog.querySelector('[data-pencil-feedback]')!.textContent).toBe('Stopped');
+    dialog.querySelector<HTMLButtonElement>('[data-pencil-close]')!.click();
+    prototype.showModal = nativeShow;
+    prototype.close = nativeClose;
+  });
+
   it('adds the completed distance to the prepared resume offset', async () => {
     state.settings.startAtMm = 100;
     const full = buildMotionPlan([{tool:'#000000',points:[{x:15,y:15},{x:215,y:15}]}], state.settings);

@@ -35,7 +35,7 @@ export class JobSequence {
   while(this.status.remainingMs>0&&!this.ended){await this.pauseWait();if(this.ended)break;this.publish('waiting');if(this.paused||this.ended)continue;const duration=Math.min(100,this.status.remainingMs),before=this.clock.now();await this.clock.sleep(duration);this.status.remainingMs=Math.max(0,this.status.remainingMs-(this.clock.now()-before));await this.poll();}
   if(gate&&!this.ended){this.continuePending=true;this.continueRequested=false;while(!this.continueRequested&&!this.ended){await this.pauseWait();this.publish('continue');if(this.continueRequested||this.ended)break;await this.clock.sleep(100);await this.poll();}this.continuePending=false;}
  }
- async run(segments:readonly SequenceSegment[],repeat:RepeatSettings=singleCopy,variant?:(copy:number)=>readonly SequenceSegment[]):Promise<SequenceStatus['state']>{
+ async run(segments:readonly SequenceSegment[],repeat:RepeatSettings=singleCopy,variant?:(copy:number)=>readonly SequenceSegment[],lifecycle:{keepMotors?:boolean}={}):Promise<SequenceStatus['state']>{
   if(this.busy||this.session.busy)throw new PlotterError('busy','A sequence is already active.');validateRepeat(repeat);
   if(!segments.length||segments.length>100000)throw new PlotterError('invalid-plan','Invalid sequence segments.');
   for(const segment of segments){if(segment.plan)validatePlan(segment.plan);if(segment.delayMs!==undefined)checked(segment.delayMs,0,86400000,'layer delay');}
@@ -60,7 +60,14 @@ export class JobSequence {
    }
    result=this.cancelled?'cancelled':this.stopped?'stopped':'finished';
   }catch(error){result='failed';throw error;}
-  finally{this.busy=false;this.status.remainingMs=0;if(this.session.connected&&this.session.origin.motorsOn)await this.session.release().catch(()=>{this.session.origin.invalidate();});this.publish(result);}
+  finally {
+   this.busy = false;
+   this.status.remainingMs = 0;
+   const keepMotors = lifecycle.keepMotors && result === 'finished';
+   if (!keepMotors && this.session.connected && this.session.origin.motorsOn)
+    await this.session.release().catch(() => { this.session.origin.invalidate(); });
+   this.publish(result);
+  }
   return result;
  }
 }

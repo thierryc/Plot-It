@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PlotterSession, compileJob, defaultPen, machineProfile, sampleExecution, servoPulse, type PlotOptions } from './index.js';
+import { PlotterSession, compileJob, defaultPen, machineProfile, sampleExecution, servoPulse, toNative, type NativePoint, type PlotOptions } from './index.js';
 import { ascii, text } from './protocol.js';
 import { VirtualClock, VirtualEbb } from './virtual/index.js';
 
@@ -14,6 +14,89 @@ const paths = [
 ];
 
 describe('pen state across hardware runs', () => {
+  it.each([
+    ['2.8.1', 'sm'], ['3.1.7', 'sm'], ['3.1.7', 't3'],
+  ] as const)('waits for the carriage before sending Down on %s/%s', async (firmware, backend) => {
+    const settings = { ...options, firmware, backend, maxPenDownMm: 0 };
+    const plan = compileJob(paths.slice(0, 1), settings);
+    const firstDown = plan.records.findIndex(record => record.kind === 'pen' && record.penDown);
+    let approachMoves = plan.records.slice(0, firstDown).filter(record => record.kind === 'motor').length;
+    let delayed = false;
+    const downWrites: Array<{ position: NativePoint; queued: number }> = [];
+    const clock = new VirtualClock();
+    const board = new VirtualEbb(clock, {
+      firmware, fifoCapacity: 16, replyDelayMs: 1,
+      onCommand(command, device) {
+        if (command.startsWith('SP,0,')) downWrites.push({ position: { ...device.position }, queued: device.queued });
+      },
+    });
+    const bytes = board.createTransport();
+    const session = new PlotterSession({ ...bytes, write: async data => {
+      const command = text(data);
+      if (backend === 'sm' && command.startsWith('SM,') && --approachMoves === 0) {
+        const [, duration, m1, m2] = command.trimEnd().split(',');
+        // The simulated controller acknowledges the travel command while it is still moving.
+        await bytes.write(ascii(`SM,${Number(duration) + 300},${m1},${m2}\r`));
+        delayed = board.queued > 0;
+      } else await bytes.write(data);
+    } }, clock, settings.profile);
+    await session.connect();
+    expect(await session.run(plan)).toBe('finished');
+    if (backend === 'sm') expect(delayed).toBe(true);
+    expect(downWrites[0]).toEqual({ position: toNative(paths[0]!.points[0]!, settings.profile), queued: 0 });
+    const lowered = board.trace.findIndex(event => event.phase === 'completed' && event.command.startsWith('SP,0,'));
+    const firstDrawingMove = board.trace.findIndex(event => event.phase === 'started' &&
+      /^(SM|T3|TD),/.test(event.command) && !event.penUp);
+    expect(lowered).toBeGreaterThanOrEqual(0);
+    expect(firstDrawingMove).toBeGreaterThan(lowered);
+    await session.disconnect();
+  });
+
+  it.each(['job', 'polyline', 'line'] as const)('keeps the pen raised when the %s start position is wrong', async mode => {
+    const settings = { ...options, maxPenDownMm: 0 };
+    const clock = new VirtualClock();
+    let corrupt = mode === 'line';
+    const board = new VirtualEbb(clock, { onCommand(command, device) {
+      if (command.startsWith('SM,')) corrupt = true;
+      if (command === 'QS' && corrupt) {
+        device.position.m1++;
+        corrupt = false;
+      }
+    } });
+    const session = new PlotterSession(board.createTransport(), clock, settings.profile);
+    const points = paths[0]!.points;
+    await session.connect();
+    await session.setOrigin();
+    const drawing = mode === 'job' ? session.run(compileJob(paths.slice(0, 1), settings)) :
+      mode === 'polyline' ? session.drawPolyline(points, settings) : session.drawTo(points[1]!, settings);
+    await expect(drawing).rejects.toThrow(/differs from the compiled endpoint/);
+    expect(board.commands.some(command => command.startsWith('SP,0,'))).toBe(false);
+    expect(board.penUp).toBe(true);
+    expect(session.origin.recoveryRequired).toBe(true);
+    await session.disconnect();
+  });
+
+  it('allows another release attempt when the controller rejects motor release', async () => {
+    const clock = new VirtualClock(), board = new VirtualEbb(clock);
+    const bytes = board.createTransport();
+    let rejectRelease = true;
+    const session = new PlotterSession({
+      ...bytes,
+      write: data => bytes.write(rejectRelease && text(data) === 'EM,0,0\r' ? ascii('ZZ\r') : data),
+    }, clock, options.profile);
+    await session.connect();
+    await session.setOrigin();
+    expect(board.motorsOn).toBe(true);
+    await expect(session.release()).rejects.toThrow(/rejected EM,0,0/);
+    expect(session.origin.source).toBe('unset');
+    expect(session.origin.motorsOn).toBe(true);
+    rejectRelease = false;
+    await session.release();
+    expect(session.origin.motorsOn).toBe(false);
+    expect(board.motorsOn).toBe(false);
+    await session.disconnect();
+  });
+
   it.each(['2.8.1', '3.1.7'] as const)('preserves pen/XY order through Stop, simulation, idle timeout, manual tests and bounds (%s)', async firmware => {
     const clock = new VirtualClock(), board = new VirtualEbb(clock, { firmware });
     const session = new PlotterSession(board.createTransport(), clock, options.profile);

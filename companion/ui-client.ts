@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { locations, privateDirectory } from "./common";
 import { rpc } from "./rpc";
+import { PAPER_LOADING_MOVE_TIMEOUT_MS } from "../src/paper-loading-position";
 const paths = locations();
 await privateDirectory(paths.directory);
 await privateDirectory(paths.socketDirectory);
@@ -56,11 +57,15 @@ lines.on("line", (line) => {
         throw new Error("UI request exceeds limit.");
       const request = JSON.parse(line);
       id = request.id;
+      const longMove = request.action === "return_origin" ||
+        request.action === "paper_loading_position" && request.params?.operation === "move";
+      const timeout = longMove ? PAPER_LOADING_MOVE_TIMEOUT_MS + 5000
+        : request.action === "paper_loading_position" ? 32000 : 30000;
       const result = await rpc(
         socket,
         request.action,
         { ...request.params, session: process.env.PLOTIT_UI_SESSION },
-        30000,
+        timeout,
       );
       process.stdout.write(
         JSON.stringify({ id, ok: true, value: result }) + "\n",

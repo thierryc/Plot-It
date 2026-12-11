@@ -1,7 +1,7 @@
 import { compileJob, compilePhases, validatePlan,validateOptions,splitForReload } from './compiler.js';
 import { planStroke } from './planner.js';
-import { fromNative,toNative as importNative } from './profiles.js';
-import { defaultPen,validatePen,penRecordReload,MANUAL_PEN_MINIMUM_MS } from './pen.js';
+import { fromNative,nativeEqual,toNative as importNative } from './profiles.js';
+import { defaultPen,validatePen,penRecordReload,MANUAL_PEN_MINIMUM_MS,servoPulse } from './pen.js';
 import { EbbProtocol, firmwareFromReply } from './protocol.js';
 import { Feeder } from './feeder.js';
 import { Origin } from './origin.js';
@@ -9,7 +9,21 @@ import {homeNextDraw} from './homing.js';
 import {compileJerkPhases} from './modern-compiler.js';
 import {planSCurve} from './scurve.js';
 import {planDynamicSCurve} from './dynamic.js';
-import { PlotterError, type ByteTransport, type Clock, type ExecutablePlan, type ExecutionRecord, type Firmware, type JobState, type MachineProfile, type Observer, type PenSettings, type PlotOptions, type SessionEvent } from './types.js';
+import { PENCIL_CONTROL_TIMEOUT_MS, pencilHeightStep, pencilPaths, validatePencilCommand,
+  type PencilCommand, type PencilCorner, type PencilPaper, type PencilSetupStatus } from './pencil-setup.js';
+import { PlotterError, type ByteTransport, type Clock, type ExecutablePlan, type ExecutionRecord, type Firmware, type JobState, type MachineProfile, type Observer, type PenSettings, type PlotOptions, type Point, type SessionEvent } from './types.js';
+interface PencilRun {
+  status: PencilSetupStatus;
+  requestedCorner: PencilCorner;
+  deadline: number;
+  sequence: number;
+  down: boolean;
+  raises: number;
+  pendingRaises: number;
+  spiralRequested: boolean;
+  stopReason?: string;
+}
+
 /** One device owner. Geometry, firmware framing, pen setup and origin are composed services. */
 export class PlotterSession {
   readonly origin=new Origin();firmware:Firmware|null=null;state:JobState='idle';busy=false;
@@ -22,6 +36,12 @@ export class PlotterSession {
   private observers=new Map<Observer,{settlementRanges?:boolean}>();
   intendedPosition={x:0,y:0};
   private cancelOperation:Promise<boolean>|null=null;
+  private pencilRun: PencilRun | null = null;
+  private pencilTask: Promise<void> | null = null;
+  get pencilSetup(): PencilSetupStatus | null {
+    const status = this.pencilRun?.status;
+    return status ? { ...status, height: this.connected ? status.height : null } : null;
+  }
   constructor(private transport:ByteTransport,private clock:Clock,profile:MachineProfile){this.profile={...profile};transport.onDisconnect?.(()=>{void this.lostConnection();});}
   subscribe(observer:Observer,options:{settlementRanges?:boolean}={}):()=>void {this.observers.set(observer,options);return()=>{this.observers.delete(observer);};}
   private emit(event:Omit<SessionEvent,'timeMs'>):void {
@@ -47,11 +67,11 @@ export class PlotterSession {
     if(this.linkClosed)throw new PlotterError('disconnected','Open a new transport before reconnecting.');
     const protocol=new EbbProtocol(this.transport,this.clock,e=>{this.emit(e);if(e.phase==='failed')this.emit({kind:'pen-confirmation',penConfirmation:{penState:'unknown'}});});
     this.link=protocol;
-    try {const firmware=firmwareFromReply(await protocol.request('V'));if(this.profile.id.startsWith('nextdraw-')&&(!firmware.modern||firmware.minor===0&&firmware.patch<2))throw new PlotterError('unsupported-firmware','NextDraw profiles require firmware 3.0.2 or newer.');this.firmware=firmware;this.feeder=new Feeder(protocol,this.clock,firmware,status=>{if(status.button&&this.busy)this.pause();},timing=>this.emit({kind:'timing-extension',...timing}),diagnostic=>this.emit({kind:'queue-diagnostic',...diagnostic}),penConfirmation=>this.emit({kind:'pen-confirmation',penConfirmation}));await this.checkPower();await this.feeder.preparePowerMonitor();return firmware;}
+    try {const firmware=firmwareFromReply(await protocol.request('V'));if(this.profile.id.startsWith('nextdraw-')&&(!firmware.modern||firmware.minor===0&&firmware.patch<2))throw new PlotterError('unsupported-firmware','NextDraw profiles require firmware 3.0.2 or newer.');this.firmware=firmware;this.feeder=new Feeder(protocol,this.clock,firmware,status=>{if(status.button&&this.busy){if(this.pencilTask)this.stopPencilSetup();else this.pause();}},timing=>this.emit({kind:'timing-extension',...timing}),diagnostic=>this.emit({kind:'queue-diagnostic',...diagnostic}),penConfirmation=>this.emit({kind:'pen-confirmation',penConfirmation}));await this.checkPower();await this.feeder.preparePowerMonitor();return firmware;}
     catch(error){this.linkClosed=true;await protocol.close();this.link=null;this.firmware=null;this.feeder=null;throw error;}
   }
   async disconnect():Promise<void>{this.idle();const f=this.device();if(this.origin.motorsOn)await this.release();this.linkClosed=true;await f.protocol.close();this.feeder=null;this.link=null;this.firmware=null;this.origin.invalidate();}
-  async lostConnection():Promise<void>{if(this.linkClosed)return;this.linkClosed=true;const link=this.link;this.link=null;this.cancelled=true;this.resume();this.origin.invalidate();this.origin.motorsOn=false;this.feeder=null;this.firmware=null;this.setState('failed');await link?.close().catch(()=>{});}
+  async lostConnection():Promise<void>{if(this.linkClosed)return;this.linkClosed=true;const link=this.link;this.link=null;this.cancelled=true;this.resume();this.origin.invalidate();this.origin.motorsOn=false;this.feeder=null;this.firmware=null;if(this.pencilTask)this.emit({kind:'pencil-setup'});else this.setState('failed');await link?.close().catch(()=>{});}
   configure(pen:PenSettings,profile=this.profile):void{if(this.busy)throw new PlotterError('busy','Wait until the plotter is idle before changing pen heights.');validatePen(pen);this.penSettings={...pen};this.profile={...profile};}
   private requireProfile(profile:MachineProfile):void{const firmware=this.firmware;if(profile.id.startsWith('nextdraw-')&&firmware&&(!firmware.modern||firmware.minor===0&&firmware.patch<2))throw new PlotterError('unsupported-firmware','NextDraw profiles require 3.0.2 or newer.');}
   async checkPower():Promise<typeof this.power> {
@@ -64,6 +84,13 @@ export class PlotterSession {
   async rename(name:string):Promise<void>{this.idle();if(!/^[A-Za-z0-9 _-]{0,16}$/.test(name))throw new PlotterError('invalid-plan','Nickname must be at most 16 ASCII letters, numbers, spaces, hyphens or underscores.');await this.device().protocol.request(`ST,${name}`);}
   async observedPosition(){this.idle();return fromNative(await this.device().position(),this.profile);}
   async waitUntilIdle():Promise<void>{this.idle();await this.device().drain();}
+  private async settledPosition(feeder: Feeder, profile = this.profile): Promise<Point> {
+    await feeder.drain();
+    const observed = await feeder.position();
+    if (!nativeEqual(observed, this.origin.steps))
+      throw new PlotterError('origin', 'Controller position differs from the compiled endpoint. Restore origin before plotting.');
+    return fromNative(observed, profile);
+  }
   async delay(ms:number):Promise<void>{if(!Number.isInteger(ms)||ms<0||ms>86400000)throw new PlotterError('invalid-plan','Invalid delay.');await this.manual(async()=>{this.cancelled=false;const f=this.device();await f.pen(this.penSettings.up,this.penSettings,this.profile,MANUAL_PEN_MINIMUM_MS);let left=ms;while(left>0){if(this.cancelled)throw new PlotterError('origin','Delay cancelled.');await this.waitPaused({id:-1,kind:'pen',startMs:0,durationMs:0,tool:'',from:this.intendedPosition,to:this.intendedPosition,penDown:false});const elapsed=Math.min(100,left);await this.clock.sleep(elapsed);left-=elapsed;await this.pollStatus();}});}
   private compileMove(points:readonly import('./types.js').Point[],options:PlotOptions,down:boolean,current=this.origin.steps){
     const speed=down?options.speed:options.travelSpeed,acceleration=down?options.acceleration:options.travelAcceleration;
@@ -71,16 +98,28 @@ export class PlotterSession {
     return options.backend==='t3'?compileJerkPhases(planSCurve(points,speed,acceleration,down?options.drawingJerk??500000:options.travelJerk??330200,down?options.cornering:0,down&&options.drawingMode==='constant'),options.profile,'',down,current,0,undefined,speed):compilePhases(planStroke(points,speed,acceleration,down?options.cornering:0,down&&options.drawingMode==='constant'),options.profile,'',down,current,0,undefined,speed);
   }
   private async utilityMotion(points:readonly import('./types.js').Point[],options:PlotOptions,down:boolean):Promise<void>{
-    const f=this.device();for(const r of this.compileMove(points,options,down)){if(this.cancelled){await f.purge(true);await f.pen(options.pen.up,options.pen,options.profile,MANUAL_PEN_MINIMUM_MS);throw new PlotterError('origin','Motion cancelled; restore origin.');}await f.motion(r);this.origin.steps={...r.toSteps};}await f.drain();this.emit({kind:'position',position:fromNative(await f.position(),options.profile)});
+    const f=this.device();for(const r of this.compileMove(points,options,down)){if(this.cancelled){await f.purge(true);await f.pen(options.pen.up,options.pen,options.profile,MANUAL_PEN_MINIMUM_MS);throw new PlotterError('origin','Motion cancelled; restore origin.');}await f.motion(r);this.origin.steps={...r.toSteps};}this.emit({kind:'position',position:await this.settledPosition(f,options.profile)});
   }
   private preflightMotion(chunks:readonly (readonly import('./types.js').Point[])[],options:PlotOptions,down:boolean,current=this.origin.steps):void {if(options.firmware&&options.firmware!==this.firmware?.version)throw new PlotterError('unsupported-firmware','Interactive settings differ from connected firmware.');let count=0;for(const chunk of chunks){const records=this.compileMove(chunk,options,down,current);if((count+=records.length)>1000000)throw new PlotterError('invalid-plan','Interactive command limit exceeded.');let length=0;for(const r of records)length+=Math.hypot(r.to.x-r.from.x,r.to.y-r.from.y);if(down&&options.maxPenDownMm&&length>options.maxPenDownMm+1e-6)throw new PlotterError('invalid-plan','Quantized interactive stroke exceeds reload distance.');current=records.at(-1)?.toSteps??current;}}
   async moveTo(target:import('./types.js').Point,options:PlotOptions,draw=false):Promise<void>{
+    await this.moveToPosition(target, options, draw, false);
+  }
+  async moveForPaperLoading(target: Point, options: PlotOptions): Promise<void> {
+    await this.moveToPosition(target, options, false, true);
+  }
+  private async moveToPosition(target: Point, options: PlotOptions, draw: boolean, allowNegative: boolean): Promise<void> {
     validateOptions(options);this.requireProfile(options.profile);this.origin.require(options.profile);for(const n of [target.x,target.y])if(!Number.isFinite(n)||Math.abs(n)>1e6)throw new PlotterError('invalid-plan','Invalid interactive position.');
     const bounds=options.profile.bounds,swapped=options.profile.rotation===90||options.profile.rotation===270;
-    let limited=bounds?{x:Math.max(0,Math.min(swapped?bounds.height:bounds.width,target.x)),y:Math.max(0,Math.min(swapped?bounds.width:bounds.height,target.y))}:{...target};
+    let limited = { ...target };
+    if (bounds) {
+      const x = swapped ? bounds.height : bounds.width, y = swapped ? bounds.width : bounds.height;
+      limited = { x: Math.max(allowNegative ? -x : 0, Math.min(x, target.x)),
+        y: Math.max(allowNegative ? -y : 0, Math.min(y, target.y)) };
+    }
     const start=fromNative(this.origin.steps,options.profile);if(draw&&bounds){const maximum={x:swapped?bounds.height:bounds.width,y:swapped?bounds.width:bounds.height},d={x:target.x-start.x,y:target.y-start.y};let fraction=1;for(const key of ['x','y']as const)if(target[key]<0)fraction=Math.min(fraction,-start[key]/d[key]);else if(target[key]>maximum[key])fraction=Math.min(fraction,(maximum[key]-start[key])/d[key]);limited={x:start.x+d.x*fraction,y:start.y+d.y*fraction};}
     const chunks=draw?splitForReload([start,limited],options.maxPenDownMm,options.profile):[[start,limited]];this.preflightMotion(chunks,options,draw);
     await this.manual(async()=>{this.cancelled=false;this.profile={...options.profile};this.penSettings={...options.pen};this.intendedPosition={...target};await this.checkPower();this.requirePower();const f=this.device();
+      if(draw)await this.settledPosition(f);
       for(const [i,chunk]of chunks.entries()){await f.pen(draw?options.pen.down:options.pen.up,options.pen,options.profile,MANUAL_PEN_MINIMUM_MS,false,!draw);await this.utilityMotion(chunk,options,draw);if(i<chunks.length-1)await f.pen(options.pen.up,options.pen,options.profile,MANUAL_PEN_MINIMUM_MS,true);}
       if(limited.x!==target.x||limited.y!==target.y)await f.pen(options.pen.up,options.pen,options.profile,MANUAL_PEN_MINIMUM_MS);
     });
@@ -96,6 +135,198 @@ export class PlotterSession {
       for(const [i,chunk]of chunks.entries()){await f.pen(options.pen.down,options.pen,options.profile,MANUAL_PEN_MINIMUM_MS,false,false);await this.utilityMotion(chunk,options,true);await f.pen(options.pen.up,options.pen,options.profile,MANUAL_PEN_MINIMUM_MS,i<chunks.length-1);}this.intendedPosition={...points.at(-1)!};
     });
   }
+  async controlPencilSetup(input: PencilCommand, paper?: PencilPaper, options?: PlotOptions): Promise<PencilSetupStatus | null> {
+    const command = validatePencilCommand(input);
+    const run = this.pencilRun;
+    if (command.action === 'start') {
+      if (run?.status.id === command.id) return this.pencilSetup;
+      this.idle();
+      if (!paper || !options) throw new PlotterError('invalid-plan', 'Pencil Setup requires paper and machine settings.');
+      validateOptions(options);
+      this.requireProfile(options.profile);
+      this.origin.require(options.profile);
+      if (options.pen.synchronizedB3)
+        throw new PlotterError('invalid-plan', 'Turn off synchronized B3 output to use Pencil Setup.');
+      if (servoPulse(options.pen.up, options.profile) === servoPulse(options.pen.down, options.profile))
+        throw new PlotterError('invalid-plan', 'Set distinct pen up and down heights before using Pencil Setup.');
+      pencilPaths(paper, options.profile, command.corner);
+      const next: PencilRun = {
+        status: { id: command.id, corner: command.corner, height: null, phase: 'positioning' },
+        requestedCorner: command.corner, deadline: this.clock.now() + PENCIL_CONTROL_TIMEOUT_MS,
+        sequence: 0, down: false, raises: 0, pendingRaises: 0, spiralRequested: false,
+      };
+      this.pencilRun = next;
+      this.pencilTask = this.runPencilSetup(next, { ...paper }, options);
+      return this.pencilSetup;
+    }
+    if (!run || command.id !== run.status.id) return null;
+    if (command.action === 'stop') {
+      if (command.recordHeight && this.pencilTask && !run.stopReason && this.connected && run.status.height !== null) {
+        run.status.recordedHeight = run.status.height;
+      }
+      this.stopPencilSetup();
+    }
+    if (command.action === 'input' && this.pencilTask && !run.stopReason) {
+      if (this.clock.now() >= run.deadline) this.stopPencilSetup('Pencil Setup lost its controls.');
+      else if (command.sequence > run.sequence) {
+        run.sequence = command.sequence;
+        run.deadline = this.clock.now() + PENCIL_CONTROL_TIMEOUT_MS;
+        if (command.corner !== run.requestedCorner) {
+          run.requestedCorner = command.corner;
+          run.pendingRaises = 0;
+          run.spiralRequested = false;
+        } else {
+          run.pendingRaises = Math.min(4, run.pendingRaises + Math.max(0, command.raises - run.raises));
+        }
+        run.raises = Math.max(run.raises, command.raises);
+        run.down = command.down;
+        run.spiralRequested ||= command.down;
+      }
+    }
+    return this.pencilSetup;
+  }
+
+  private stopPencilSetup(reason = 'Pencil Setup stopped.'): void {
+    const run = this.pencilRun;
+    if (!this.pencilTask || !run || run.stopReason) return;
+    run.stopReason = reason;
+    run.down = false;
+    run.pendingRaises = 0;
+    run.status.phase = 'stopping';
+    this.emit({ kind: 'pencil-setup' });
+  }
+
+  async finishPencilSetup(): Promise<void> {
+    this.stopPencilSetup();
+    await this.pencilTask;
+  }
+
+  private async runPencilSetup(run: PencilRun, paper: PencilPaper, input: PlotOptions): Promise<void> {
+    const profile = input.profile, pen = input.pen;
+    const options: PlotOptions = { ...input, backend: 'sm', motionStrategy: 'standard',
+      travelSpeed: Math.min(20, input.travelSpeed), travelAcceleration: Math.min(150, input.travelAcceleration) };
+    const activePen: PenSettings = { ...pen, servoTimeoutMs: 0 };
+    const f = this.device();
+    this.profile = { ...profile };
+    this.penSettings = { ...pen };
+    this.busy = true;
+    const report = () => this.emit({ kind: 'pencil-setup' });
+    const alive = () => {
+      if (!this.connected) throw new PlotterError('disconnected', 'Plotter disconnected during Pencil Setup.');
+      if (this.clock.now() >= run.deadline) this.stopPencilSetup('Pencil Setup lost its controls.');
+      return !run.stopReason;
+    };
+    let leadUntil = this.clock.now(), lastStatus = -Infinity, nextLowerAt = 0;
+    const settle = async () => {
+      this.intendedPosition = await this.settledPosition(f);
+      this.emit({ kind: 'position', position: this.intendedPosition });
+      leadUntil = this.clock.now();
+    };
+    const lift = async (settings: PenSettings) => {
+      await f.pen(pen.up, settings, profile, MANUAL_PEN_MINIMUM_MS);
+      run.status.height = f.settledHeight;
+      leadUntil = this.clock.now();
+      report();
+    };
+    const move = async (points: readonly Point[], speed: number, corner: PencilCorner,
+                        phase: 'travel' | 'hover' | 'spiral' = 'travel') => {
+      const records = this.compileMove(points, { ...options, travelSpeed: speed }, false);
+      const canMove = () => alive() && corner === run.requestedCorner &&
+        (phase !== 'hover' || !run.spiralRequested);
+      for (const record of records) {
+        if (!canMove()) return;
+        if (this.clock.now() - lastStatus >= 300) {
+          await this.pollStatus();
+          lastStatus = this.clock.now();
+        }
+        if (phase === 'spiral' && run.spiralRequested && run.status.height !== null &&
+            (run.pendingRaises || run.down && this.clock.now() >= nextLowerAt)) {
+          const raising = run.pendingRaises > 0;
+          const target = pencilHeightStep(run.status.height, pen.up, pen.down, raising);
+          if (raising) run.pendingRaises--;
+          if (target !== run.status.height) {
+            const settings = { ...activePen, upDelayMs: 0, downDelayMs: 0,
+              lowerRate: raising ? pen.raiseRate : pen.lowerRate };
+            if (!raising) await this.settledPosition(f);
+            await f.pen(target, settings, profile, 0, false, target === pen.up, false,
+              () => alive() && corner === run.requestedCorner && (raising || run.down));
+            run.status.height = f.settledHeight;
+            // Give the carriage time to draw between successive height steps.
+            nextLowerAt = this.clock.now() + 250;
+            leadUntil = this.clock.now();
+            report();
+          }
+        }
+        if (!canMove()) return;
+        await f.motion(record);
+        this.origin.steps = { ...record.toSteps };
+        leadUntil = Math.max(this.clock.now(), leadUntil) + record.durationMs;
+        // A shallow queue leaves time for input and bounds the motion left after Stop.
+        const delay = leadUntil - this.clock.now() - 30;
+        if (delay > 0) await this.clock.sleep(delay);
+      }
+    };
+    report();
+    try {
+      await this.checkPower();
+      this.requirePower();
+      await settle();
+      if (alive()) await f.protocol.request('SC,2,0');
+      while (alive()) {
+        const corner = run.requestedCorner;
+        run.status.corner = corner;
+        run.status.phase = 'positioning';
+        report();
+        const { rectangle, spiral } = pencilPaths(paper, profile, corner);
+        await lift(activePen);
+        await move([fromNative(this.origin.steps, profile), rectangle[0]!], options.travelSpeed, corner);
+        await settle();
+        if (!alive() || corner !== run.requestedCorner) continue;
+
+        run.status.phase = 'hovering';
+        report();
+        // Finish one clean hover lap. A short Down press can cue the spiral
+        // while hovering, and descent still requires the key to be held.
+        await move(rectangle, 8, corner);
+        await settle();
+        while (alive() && corner === run.requestedCorner && !run.spiralRequested) {
+          await move(rectangle, 3, corner, 'hover');
+          await settle();
+        }
+        if (!alive() || corner !== run.requestedCorner) continue;
+
+        const start = spiral[0]!;
+        if (!nativeEqual(this.origin.steps, importNative(start, profile))) {
+          await move([this.intendedPosition, start], options.travelSpeed, corner);
+          await settle();
+          if (!alive() || corner !== run.requestedCorner) continue;
+        }
+        run.status.phase = 'spiral';
+        report();
+        while (alive() && corner === run.requestedCorner) {
+          await move(spiral, 3, corner, 'spiral');
+          await settle();
+        }
+      }
+      await settle();
+      await lift(pen);
+      run.status.phase = 'stopped';
+      if (run.stopReason !== 'Pencil Setup stopped.') run.status.error = run.stopReason;
+    } catch (error) {
+      this.origin.invalidate();
+      if (this.connected) {
+        await f.purge(true).catch(() => {});
+        this.origin.motorsOn = false;
+        await f.pen(pen.up, pen, profile, MANUAL_PEN_MINIMUM_MS, false, true, true).catch(() => {});
+      }
+      Object.assign(run.status, { phase: 'failed', height: null, error: (error as Error).message });
+    } finally {
+      this.busy = false;
+      this.pencilTask = null;
+      report();
+    }
+  }
+
   private async manual(operation:()=>Promise<void>):Promise<void>{this.idle();this.busy=true;try{await operation();}catch(error){this.origin.invalidate();if(this.feeder){await this.feeder.purge(true).catch(()=>{});await this.feeder.pen(this.penSettings.up,this.penSettings,this.profile,MANUAL_PEN_MINIMUM_MS,false,true,true).catch(()=>{});}throw error;}finally{this.busy=false;}}
   async setPen(percent:number):Promise<void> {
     if(!this.canAdjustPen)throw new PlotterError('busy','Pause the plot and wait until it has stopped before adjusting the pen.');
@@ -125,8 +356,8 @@ export class PlotterSession {
   async returnToOrigin(options:PlotOptions):Promise<void>{await this.manual(()=>this.returnRaised(options));}
   pause():void{if(this.busy&&!this.paused&&!this.stopRequested&&!this.cancelled){this.paused=true;this.setState('pausing');}}
   resume():void{this.paused=false;this.resumeWaiter?.();this.resumeWaiter=null;}
-  stop():void{if(this.busy){this.stopRequested=true;this.resume();this.setState('stopping');}}
-  cancel():void{this.cancelled=true;this.resume();if(this.busy&&this.feeder&&!this.cancelOperation){this.cancelOperation=this.feeder.purge(true);void this.cancelOperation.catch(()=>{});}}
+  stop():void{if(this.pencilTask){this.stopPencilSetup();return;}if(this.busy){this.stopRequested=true;this.resume();this.setState('stopping');}}
+  cancel():void{if(this.pencilTask){this.stopPencilSetup();return;}this.cancelled=true;this.resume();if(this.busy&&this.feeder&&!this.cancelOperation){this.cancelOperation=this.feeder.purge(true);void this.cancelOperation.catch(()=>{});}}
   private async waitPaused(record:ExecutionRecord):Promise<void> {
     if(!this.paused)return;
     const f=this.device();await f.drain();if(f.settledHeight!==this.penSettings.up)await f.pen(this.penSettings.up,this.penSettings,this.profile,MANUAL_PEN_MINIMUM_MS);
@@ -145,7 +376,7 @@ export class PlotterSession {
     this.profile={...plan.options.profile};this.penSettings={...plan.options.pen};
     this.busy=true;this.paused=this.stopRequested=this.cancelled=false;this.cancelOperation=null;this.pauseReady=false;this.startedAt=this.clock.now();this.finishedMs=0;
     this.setState('starting');let pendingFirst:number|null=null,pendingLast:number|null=null;
-    const settle=async()=>{await f.drain();const observed=await f.position();if(observed.m1!==this.origin.steps.m1||observed.m2!==this.origin.steps.m2)throw new PlotterError('origin','Controller position differs from the compiled endpoint. Restore origin before plotting.');if(pendingFirst!==null){this.settledRange(pendingFirst,pendingLast!);pendingFirst=pendingLast=null;}this.emit({kind:'position',position:fromNative(observed,this.profile)});};
+    const settle=async()=>{const position=await this.settledPosition(f);if(pendingFirst!==null){this.settledRange(pendingFirst,pendingLast!);pendingFirst=pendingLast=null;}this.emit({kind:'position',position});};
     let result:JobState='finished',preparedHardware=false;
     try {
       await this.checkPower();this.requirePower();
