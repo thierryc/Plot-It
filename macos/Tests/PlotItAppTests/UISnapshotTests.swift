@@ -5,6 +5,21 @@ import SwiftUI
 
 final class UISnapshotTests: XCTestCase {
     @MainActor
+    func testCalibrationGuide() throws {
+        _ = NSApplication.shared
+        let model = CompanionModel()
+        model.isPreview = true
+        model.status = CompanionStatus(version: "preview", configured: true, config: Machine(penUp: 30.18, penDown: 60),
+                                       armed: false, agents: [], preparing: false)
+        model.status?.penHeightGuide = PenHeightGuide(
+            ticks: ["30.18%", "34%", "38%", "42%", "46%", "50%", "54%", "58%", "60%"],
+            step: "+4 points per tick from 34% to 58%")
+        let panel = PenHeightSheetControls(model: model).padding(20).frame(width: 480)
+        try capture(panel, name: "calibration", size: NSSize(width: 480, height: 0), activeControls: true)
+        try capture(panel, name: "calibration-dark", size: NSSize(width: 480, height: 0), colorScheme: .dark, activeControls: true)
+    }
+
+    @MainActor
     func testNativeViewsRenderAtTheirSupportedSizes() throws {
         _ = NSApplication.shared
         if ProcessInfo.processInfo.environment["PLOTIT_ACTIVE_CAPTURES"] == "1" { NSApp.setActivationPolicy(.regular) }

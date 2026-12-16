@@ -1,3 +1,4 @@
+import { calibrationPreview } from '../../src/ui/calibration-preview';
 import { PencilSetupPanel } from '../../src/ui/pencil-setup';
 import { pencilSetupActive, type PencilSetupStatus } from '@thierryc/plotter-core';
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
@@ -72,6 +73,11 @@ function render() {
   const plot = get<HTMLButtonElement>("plot-sheet");
   plot.hidden = !current || sheet?.status !== "pending";
   plot.disabled = plot.hidden || !state.armed || !canSetup || dirty || conflict;
+  const scale = get("sheet-scale");
+  if (scale.dataset.digest !== state.configDigest) {
+    scale.innerHTML = calibrationPreview(state.config);
+    scale.dataset.digest = state.configDigest;
+  }
   get("sheet-status").textContent = sheet?.error ?? (current && sheet ? `Calibration sheet · ${sheet.status}` : "");
   const usb = state.runner?.connected === true;
   const origin = usb && ["automatic", "explicit"].includes(state.runner?.origin ?? "unset");

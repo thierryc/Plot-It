@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { calibrationSheet, penHeightCalibrationSheet, refreshPenHeightSheets } from './calibration';
 import { readSvgScene } from './svg-scene';
 import { sanitizeArtworkMarkup, serializeDocument, renderItem } from './svg';
-import { penHeightCalibrationLayers } from './pen-height-calibration';
+import { penHeightCalibrationLayers, penHeightGuide } from './pen-height-calibration';
+import { calibrationPreview } from './ui/calibration-preview';
 import { PAPERS } from './model';
 describe('surface calibration grid', () => {
   it.each([PAPERS[0]!,PAPERS[1]!,{name:'Custom',width:400,height:400}])('covers $name with uniformly spaced crossing lines inside the margin', paper => {
@@ -41,7 +42,7 @@ describe('pen height sheet', () => {
   it.each(PAPERS)('fits the five rulers on $name, including the center repeat', paper => {
     const layers = penHeightCalibrationLayers(paper.width, paper.height, range, 10);
     expect(layers.slice(1, 10).map(l => l.paths.length)).toEqual(Array(9).fill(5));
-    expect(layers.slice(10).map(l => l.paths.length)).toEqual(Array(9).fill(1));
+    expect(layers.filter(l => l.id.startsWith("repeat-")).map(l => l.paths.length)).toEqual(Array(9).fill(1));
     const points = layers.flatMap(l => l.paths.flatMap(p => p.points));
     expect(Math.min(...points.map(p => p.x))).toBeCloseTo(10.5);
     expect(Math.max(...points.map(p => p.x))).toBeCloseTo(paper.width - 10.5);
@@ -63,7 +64,33 @@ describe('pen height sheet', () => {
     [{penUp: 40.1, penDown: 41.2}, [40.1, 41.2]],
   ] as const)('uses both saved endpoints and reverses the center sweep (%j)', (range, heights) => {
     const layers = penHeightCalibrationLayers(210, 297, range);
-    expect(layers.slice(1).map(layer => layer.overrides?.penDown)).toEqual([...heights, ...[...heights].reverse()]);
+    expect(layers.slice(1, -1).map(layer => layer.overrides?.penDown)).toEqual([...heights, ...[...heights].reverse()]);
+  });
+  it('keeps only spines and ticks at each site and plots one 7 mm key at mid height', () => {
+    const layers = penHeightCalibrationLayers(210, 297, range, 10);
+    expect(layers[0]!.paths).toHaveLength(5 * (1 + 9));
+    const keys = layers.filter(l => l.id === 'legend');
+    expect(keys).toHaveLength(1);
+    expect(keys[0]!.overrides?.penDown).toBe((range.penUp + range.penDown) / 2);
+    const points = keys[0]!.paths.flatMap(p => p.points);
+    expect(Math.max(...points.map(p => p.y))).toBe(28.5);
+    expect(points.every(p => p.x > 30 && p.x < 180)).toBe(true);
+  });
+  it('leaves small paper text-free and describes the scale in either direction', () => {
+    expect(penHeightCalibrationLayers(105, 148, range).some(l => l.id === 'legend')).toBe(false);
+    expect(penHeightGuide(range)).toEqual({
+      ticks: ['30.18%', '34%', '38%', '42%', '46%', '50%', '54%', '58%', '60%'],
+      step: '+4 points per tick from 34% to 58%',
+    });
+    expect(penHeightGuide({penUp: 60, penDown: 40}).step).toBe('-4 points per tick');
+  });
+  it('labels every tick in the app even when the paper omits the key', () => {
+    const preview = document.createElement('div');
+    preview.innerHTML = calibrationPreview(range);
+    const rows = [...preview.querySelectorAll('svg g')];
+    expect(rows.map(row => row.querySelector('text')?.textContent)).toEqual(penHeightGuide(range).ticks);
+    expect(rows[0]?.textContent).toContain('Start');
+    expect(rows.at(-1)?.textContent).toContain('End');
   });
   it('rejects a paper too small to read', () => {
     expect(() => penHeightCalibrationLayers(40, 30, range)).toThrow('too small');

@@ -114,6 +114,11 @@ struct PaperLoadingPosition: Decodable, Equatable {
     }
 }
 
+struct PenHeightGuide: Decodable, Equatable {
+    let ticks: [String]
+    let step: String
+}
+
 struct CompanionStatus: Decodable, Equatable {
     var version: String
     var configured: Bool
@@ -123,6 +128,7 @@ struct CompanionStatus: Decodable, Equatable {
     var agents: [ConnectedAgent]
     var lastJob: Job?
     var preparing: Bool
+    var penHeightGuide: PenHeightGuide? = nil
     var paperPresets: [PaperPreset]?
     var controlBlocker: String?
     var configDigest: String?

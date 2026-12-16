@@ -14,7 +14,7 @@ and custom fonts. Load replaces the current document and can be undone.
 **More → Add surface grid** adds a grid of crossing lines with adjustable
 spacing to check pen contact across the surface. See [Document format](DOCUMENT_FORMAT.md).
 
-**More → Add pen height sheet** adds four corner rulers and a paired center ruler. Each row is labeled with its commanded pen height, from your configured pen-up to pen-down height. Interior rows use whole-number heights spaced 4 percentage points apart. The exact endpoints are always included, with up to two decimals printed. The rulers use your pen-down height. The second center column repeats the samples in reverse order. Compare the first continuous mark at each site. The corner rulers sit just inside the safe margin.
+**More → Add pen height sheet** adds four corner rulers and a paired center ruler. Read each ruler from top to bottom, from pen-up to pen-down. The in-app preview labels every tick even on small sheets. On larger sheets a single key at the top uses the midpoint pen height. For example, **30% TO 60%** with **STEP +4  30 TO 58** means 30%, 34%, and so on through 58%, with a final tick at 60%. The rulers use the saved pen-down height. The second center column repeats the samples in reverse order. Compare the first continuous mark at each site. The corner rulers sit just inside the safe margin.
 
 In PlotIt MCP, choose **Prepare Calibration Sheet** in machine setup or ask for `prepare_pen_height_sheet`. Once the sheet is ready and the origin is set, choose **Plot Calibration Sheet** or use `start_job` with its job ID.
 

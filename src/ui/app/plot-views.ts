@@ -1,3 +1,4 @@
+import { calibrationPreview } from '../calibration-preview';
 import { dynamicUnavailable, motionComparisonUnavailable } from '../../motion-comparison-data';
 import {supportsHardwareProfile} from '../../machine-profiles';
 import { version as appVersion } from '../../../package.json';
@@ -60,7 +61,9 @@ export function plotWorkspaceMarkup(view:PlotView):string {
 `, `plot-motor-section ${appPlot['plot-motor-section']}`);
     const pen = plotSection('pen', 'Pen', `<div class="two-col ${appField['two-col']}">${button({label:'Up',disabled:!canPen,attributes:{'data-plot-action':'pen-up','aria-label':'Pen up',title:'Pen up'}})}${button({label:'Down',disabled:!canPen,attributes:{'data-plot-action':'pen-down','aria-label':'Pen down',title:'Pen down'}})}</div>
       ${button({label:'Pencil Setup',disabled:!idle||!hasOrigin,attributes:{'data-plot-action':'pencil-setup'}})}
-      <div class="two-col ${appField['two-col']}" data-pen-heights>${numberSetting('penUp', 'Up', '%', 0, 100, idle ? '' : 'disabled', '1', 'Pen up height')}${numberSetting('penDown', 'Down', '%', 0, 100, idle ? '' : 'disabled', '1', 'Pen down height')}</div>            <details class="${dsDisclosure["disclosure"]} " data-section="pen-timing"><summary>Pen timing and rates</summary>${contextualHelp('plot-pen-timing-help','Pen timing and rates','<p>Rates set the electrical lift ramp. Extra waits follow electrical completion and the settling allowance. Reload wait is added while raised between consecutive reload chunks.</p>')}<div class="plot-detail-content ${appPlot["plot-detail-content"]} ">
+      <div class="two-col ${appField['two-col']}" data-pen-heights>${numberSetting('penUp', 'Up', '%', 0, 100, idle ? '' : 'disabled', '1', 'Pen up height')}${numberSetting('penDown', 'Down', '%', 0, 100, idle ? '' : 'disabled', '1', 'Pen down height')}</div>
+      ${view.documentState.items.some(item => item.markup.includes('data-pen-height-sheet')) ? calibrationPreview(view.settings) : ''}
+      <details class="${dsDisclosure["disclosure"]} " data-section="pen-timing"><summary>Pen timing and rates</summary>${contextualHelp('plot-pen-timing-help','Pen timing and rates','<p>Rates set the electrical lift ramp. Extra waits follow electrical completion and the settling allowance. Reload wait is added while raised between consecutive reload chunks.</p>')}<div class="plot-detail-content ${appPlot["plot-detail-content"]} ">
               ${numberSetting('penRateRaise','Raise rate','%',1,100,disabled)}
               ${numberSetting('penRateLower','Lower rate','%',1,100,disabled)}
               ${numberSetting('penDelayUpMs','Extra wait after raising','ms',0,10000,disabled)}

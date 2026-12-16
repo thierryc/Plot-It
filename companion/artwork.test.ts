@@ -67,7 +67,7 @@ describe("headless artwork pipeline", () => {
     const {program} = await readPrepared(d, id);
     const heights = [29.75, 34, 38, 42, 46, 50, 54, 57];
     expect(program.records.flatMap(r => r.settings ? [r.settings.pen.down] : []))
-      .toEqual([57, ...heights, ...heights.reverse(), 57]);
+      .toEqual([57, ...heights, ...heights.reverse(), 43.375, 57]);
     expect((await simulateJob(d, id)).status).toBe("finished");
   }, 60000);
   it("rejects remote SVG references, entities, unsupported content and out-of-paper geometry", async () => {

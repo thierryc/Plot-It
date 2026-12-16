@@ -1,3 +1,4 @@
+import { calibrationPreview } from '../calibration-preview';
 import { resizeHandleMarkup } from './resize-controls';
 import appCanvas from './canvas.module.css';
 import appInspector from './inspector.module.css';
@@ -67,7 +68,8 @@ export function workspaceShell(view: ShellView): string {
         ${propertyField({label:'Line spacing',prefix:'Spacing',unit:'mm',value:20,attributes:{id:'calibration-spacing',min:2,max:100,step:1}})}
         <p id="calibration-error" class="field-error ${dsField['field-error']}" role="alert" hidden></p></div>
         <div class="${appOverlay['menu-items']}">${button({label:'Add surface grid',icon:'plus',variant:'ghost',action:'surface-calibration'})}
-        ${button({label:'Add pen height sheet',icon:'plus',variant:'ghost',action:'pen-height-calibration'})}</div>`,
+        ${button({label:'Add pen height sheet',icon:'plus',variant:'ghost',action:'pen-height-calibration'})}</div>
+        ${calibrationPreview(state.settings)}`,
         `toolbar-popover ${appOverlay['toolbar-popover']}`)}
       <dialog class="${dsOverlay["dialog"]} " id="text-dialog" aria-label="Add plot text">${view.editor.textDialogMarkup()}</dialog>
       <dialog class="${dsOverlay["dialog"]} " id="canvas-dialog" aria-labelledby="canvas-title">${view.editor.canvasDialogMarkup()}</dialog>

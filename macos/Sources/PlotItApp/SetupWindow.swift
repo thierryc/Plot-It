@@ -449,13 +449,67 @@ extension Color {
     static let plotItSetupAccent = Color(red: 0.72, green: 0, blue: 0.46)
 }
 
-private struct PenHeightSheetControls: View {
+private struct CalibrationRuler: View {
+    let guide: PenHeightGuide
+
+    var body: some View {
+        HStack(spacing: 20) {
+            VStack(spacing: 0) {
+                ForEach(guide.ticks.indices, id: \.self) { index in
+                    let endpoint = index == 0 || index == guide.ticks.count - 1
+                    HStack(spacing: 8) {
+                        Text(guide.ticks[index])
+                            .font(.callout.monospacedDigit().weight(endpoint ? .semibold : .regular))
+                            .frame(width: 64, alignment: .trailing)
+                        ZStack(alignment: .leading) {
+                            Rectangle().frame(width: 2)
+                                .padding(.top, index == 0 ? 10 : 0)
+                                .padding(.bottom, index == guide.ticks.count - 1 ? 10 : 0)
+                            Capsule().frame(width: endpoint ? 16 : 10, height: 2)
+                        }.frame(width: 16, alignment: .leading)
+                        Capsule().frame(width: 48, height: 2)
+                    }
+                    .frame(height: 20)
+                    .foregroundStyle(endpoint ? Color.accentColor : Color.primary)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Tick heights from top to bottom")
+            .accessibilityValue(guide.ticks.joined(separator: ", "))
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Start at \(guide.ticks.first ?? "") · Pen up", systemImage: "arrow.up.to.line")
+                    .foregroundStyle(Color.accentColor)
+                Spacer(minLength: 4)
+                Text(guide.step).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Label("Finish at \(guide.ticks.last ?? "") · Pen down", systemImage: "arrow.down.to.line")
+                    .foregroundStyle(Color.accentColor)
+            }
+            .font(.callout.weight(.medium))
+            .frame(minHeight: CGFloat(guide.ticks.count) * 20)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.background, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct PenHeightSheetControls: View {
     let model: CompanionModel
 
     var body: some View {
         PlotterSetupSection("Pen height calibration", icon: "ruler") {
-            Text("Compare the four corners and center using your saved pen heights.")
-                .font(.caption).foregroundStyle(.secondary)
+            if let guide = model.status?.penHeightGuide {
+                if guide.ticks.isEmpty {
+                    Text(guide.step).foregroundStyle(.secondary)
+                } else {
+                    Text("Read each ruler from top to bottom using your saved heights.")
+                    CalibrationRuler(guide: guide)
+                    Text("Find the first continuous line at each corner and in the center. The second center column repeats the test in reverse.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Button("Prepare Calibration Sheet") { Task { await model.perform("prepare_pen_height_sheet") } }
                 .disabled(model.status?.configured != true || model.status?.preparing == true)
             if let job = model.status?.lastJob, job.kind == "pen-height-sheet" {

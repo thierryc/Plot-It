@@ -1,3 +1,4 @@
+import { penHeightGuide } from '../src/pen-height-calibration';
 import { pencilSetupActive, servoPulse, validatePencilCommand } from '@thierryc/plotter-core';
 import {
   mkdir,
@@ -267,6 +268,7 @@ export async function startCompanion(options: CompanionOptions) {
       configDigest: fingerprint(config),
       paperLoadingPosition: savedPosition(),
       paperPresets: PAPERS,
+      penHeightGuide: penHeightGuide(config),
       agentControlEnabled: true, // Wire compatibility for older clients; connection now controls availability.
       controlBlocker: controlBlocker(),
       armed: isArmed(),

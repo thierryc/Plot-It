@@ -35,7 +35,7 @@ export function penHeightCalibrationSheet(paper: Paper, margin: number, range: P
   const {width, height} = paper;
   const groups = penHeightGroups(id, width, height, range, margin);
   return {id, name: 'Pen height calibration',
-    markup: `<g xmlns:inkscape="${ink}" data-pen-height-sheet="${width} ${height} ${margin}" data-pen-height-range="${range.penUp} ${range.penDown}" fill="none">${groups}</g>`,
+    markup: `<g xmlns:inkscape="${ink}" data-pen-height-sheet="${width} ${height} ${margin}" data-pen-height-layout="3" data-pen-height-range="${range.penUp} ${range.penDown}" fill="none">${groups}</g>`,
     viewBox: [0, 0, width, height], x: 0, y: 0, width, height, rotation: 0, stroke: '#000000'};
 }
 
@@ -44,10 +44,11 @@ export function refreshPenHeightSheets(svg: SVGSVGElement, range: PenHeightRange
   if (!svg.querySelector('g[data-pen-height-sheet]')) return;
   const key = `${range.penUp} ${range.penDown}`;
   for (const group of svg.querySelectorAll<SVGGElement>('g[data-pen-height-sheet]')) {
-    if (group.dataset.penHeightRange === key) continue;
+    if (group.dataset.penHeightLayout === '3' && group.dataset.penHeightRange === key) continue;
     const [width, height, margin] = group.dataset.penHeightSheet!.split(' ').map(Number);
     const id = group.closest<SVGGElement>('[data-item-id]')?.dataset.itemId ?? makeId('pen-height');
     group.innerHTML = penHeightGroups(id, width!, height!, range, margin!);
+    group.dataset.penHeightLayout = '3';
     group.dataset.penHeightRange = key;
   }
 }
