@@ -80,8 +80,36 @@ Sparkle 2.10.1 is pinned in `macos/Package.resolved`. Release packaging embeds t
 
 The private update key is stored in the signing Mac's Keychain under account `cx.ap.plotit.mcp`. Do not export it into the repository, build logs or GitHub secrets. The public key is in `scripts/mac-update.mjs` and the signed application's `SUPublicEDKey`. Back up the private key securely using Sparkle's documented key management process; losing it prevents updates to already shipped installations. Signing/notarization credentials remain separate (`PlotIt` is the local notarization profile).
 
-For each release, increment the numeric `build` in `macos/release.json`, set its native `releaseTag` and channel, update release notes, commit reviewed source, then build the universal signed release. Run site generation **before** native packaging; both produce the corresponding-source archive and must not run concurrently. Never mutate tracked source during packaging. Verify the release containers and run `prepare:mac:release -- --arch universal`. Publish all release-kit files together, including `appcast-item.xml`, `release-manifest.json`, ZIP, DMG, SHA256SUMS, source and receipts, under the exact configured tag. Drafts do not enter the feed.
+For each V1 release, increment the numeric `build` in `macos/release.json`, set its native `releaseTag` and channel, update release notes, commit reviewed source, then build the universal signed release. Run site generation **before** native packaging; both produce the corresponding-source archive and must not run concurrently. Never mutate tracked source during packaging. Verify the release containers and run `prepare:mac:release -- --arch universal`. Publish all release-kit files together, including `appcast-item.xml`, `release-manifest.json`, ZIP, DMG, SHA256SUMS, source and receipts, under the exact configured tag. Drafts do not enter the feed.
 
 The **Publish Mac update feed** workflow validates published native tags only. It verifies the ZIP's Ed25519 signature, length and SHA256, compares metadata to the signed archive's Info.plist and build provenance, rejects duplicate build numbers and regenerates `public/macos/appcast.xml` plus website download metadata. Alpha items use Sparkle's alpha channel; stable items have no channel. Development and unrelated tags are excluded. Failed validation leaves the prior publication untouched. Withdrawal/deletion removes an item on the next successful regeneration. If publication events were missed, manually dispatch this workflow. The workflow explicitly dispatches Pages after its bot commit; a GITHUB_TOKEN push alone does not trigger Pages.
 
 Before promoting the first updater release, exercise a signed lower/higher build pair against an isolated test feed and data directory. Test idle restart and Later/normal quit, blocked active/manual/preparation/draft states, cancellation/recovery, invalid signatures and downgrade rejection. Never put fixture builds into the production feed. Then publish the production release, verify the deployed feed and download links, and manually install the first updater-enabled release over build 6. Subsequent installations use the feed.
+
+### V2 upgrade consent and offline publisher check
+
+The last V1 build is 27. Every PlotIt MCP 2 item must declare
+`sparkle:minimumAutoupdateVersion` of **28** and the plain-text upgrade
+notice. The threshold is a bundle build, independent of the marketing
+version and release channel. It stays fixed on subsequent V2 releases so
+V1 users can always choose whether to install. V2 is closed-source freeware
+for personal and commercial use. V1 retains its original license.
+
+The publisher reconstructs the exact item and rejects mismatched release
+assets before updating either output. It needs only the public manifest,
+item, signed ZIP, DMG and checksums for verification. The V1 source archive
+and receipt instructions above apply only to V1. Never import private
+source, signing material, build history or internal review files.
+
+Run the publisher tests and verify a complete local release directory
+without fetching releases, changing tracked metadata or publishing anything.
+
+```sh
+scripts/node-lts.sh node_modules/vitest/vitest.mjs run scripts/mac-update.test.mjs
+scripts/node-lts.sh scripts/sync-mac-release.mjs --check-local plotit-mcp-v0.1.2-alpha.1 output/plotit-mcp-release-universal
+```
+
+Use the matching tag and directory for other releases. On success the
+last output line is the verified XML item. Check the exit status before
+comparing that line with the reviewed release item. Use only an isolated
+test feed for installation tests.
