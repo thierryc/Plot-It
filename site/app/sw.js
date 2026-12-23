@@ -1,5 +1,5 @@
 const PREFIX = 'plot-it-site-app-';
-const CACHE = `${PREFIX}v5`;
+const CACHE = `${PREFIX}v6`;
 const ROOT = new URL('../', self.location.href).pathname;
 const APP = ROOT + 'app/';
 const CORE = [APP, APP + 'manifest.webmanifest', ROOT + 'icon.png'];

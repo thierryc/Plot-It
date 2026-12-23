@@ -26,7 +26,7 @@ self.onmessage=async(event:MessageEvent)=>{const {id,action,args}=event.data;
  try{
  if(action==='init'){
   reader=(args.readable as ReadableStream<Uint8Array>).getReader();writer=(args.writable as WritableStream<Uint8Array>).getWriter();let closed=false;
-  session=new PlotterSession({read:async()=>{const result=await reader!.read();return result.done?null:result.value;},write:bytes=>writer!.write(bytes),close:async()=>{if(closed)return;closed=true;await reader!.cancel().catch(()=>{});reader!.releaseLock();await writer!.close().catch(()=>{});writer!.releaseLock();}},browserClock,args.profile as MachineProfile);
+  session=new PlotterSession({read:async()=>{const result=await reader!.read();return result.done?null:result.value;},write:bytes=>writer!.write(bytes),close:async()=>{if(closed)return;closed=true;await reader!.cancel().catch(()=>{});reader!.releaseLock();await writer!.close().catch(()=>{});writer!.releaseLock();}},browserClock,args.profile as MachineProfile,'web-serial');
   session.subscribe(e=>{telemetry.push(e);if(telemetry.length>=200||e.kind==='state'||e.kind==='pen-confirmation'||e.kind==='pencil-setup')flush();else timer??=setTimeout(flush,20);},{settlementRanges:true});
  }else{
   if(!session)throw new Error('Initialize the execution worker first.');let value:unknown;

@@ -238,7 +238,7 @@ export class Feeder {
     this.lastQueueDiagnostic=this.clock.now();this.publishQueue({queueOccupancy});
   }
   async preparePowerMonitor():Promise<void>{if(this.firmware.modern)await this.protocol.request('CU,60,250');}
-  async motion(record:MotorRecord):Promise<void> {
+  async motion(record:MotorRecord,webActive?:()=>boolean):Promise<void> {
     // Bound ahead-of-host time even on boards with a deep FIFO. Backpressure still
     // belongs to the device; no renderer/status callback is awaited on this path.
     const ahead=this.queuedUntil-this.clock.now();
@@ -246,7 +246,12 @@ export class Feeder {
       (record.fromSteps.m1!==record.toSteps.m1||record.fromSteps.m2!==record.toSteps.m2);
     // Include the next short SM command in the host's planned lead bound.
     // Stationary waits and native T3 scheduling retain their existing policy.
-    if(boundedSM?ahead+record.durationMs>500:ahead>500)await this.clock.sleep(boundedSM?Math.max(0,ahead+record.durationMs-250):ahead-250);
+    if (webActive) {
+      // Leave headroom for browser timers while keeping the 500 ms ceiling.
+      const excess = ahead + Math.min(400, record.durationMs) - 400;
+      if (excess > 0) await this.clock.sleep(Math.ceil(excess));
+      if (!webActive()) throw new PlotterError('origin','Web Serial drawing interrupted.');
+    } else if(boundedSM?ahead+record.durationMs>500:ahead>500)await this.clock.sleep(boundedSM?Math.max(0,ahead+record.durationMs-250):ahead-250);
     await this.protocol.request(motorCommand(record));
     this.queuedUntil=Math.max(this.clock.now(),this.queuedUntil)+record.durationMs;
     this.queueEntriesAccepted+=record.native?.command==='TD'?2:1;

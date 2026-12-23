@@ -17,6 +17,6 @@ export class Plotter extends PlotterCore {
       get supported() { return typeof navigator !== 'undefined' && Boolean(navigator.serial); },
       requestPort: () => navigator.serial!.requestPort({ filters: [{ usbVendorId: 0x04d8, usbProductId: 0xfd92 }] }),
       addEventListener: (type, listener) => navigator.serial?.addEventListener?.(type, listener),
-    }, {...execution,...(!execution.clock&&!execution.sleep&&typeof Worker!=='undefined'?{sessionFactory:WorkerSession.open}:{})});
+    }, {...execution,webSerial:true,...(!execution.clock&&!execution.sleep&&typeof Worker!=='undefined'?{sessionFactory:WorkerSession.open}:{})});
   }
 }

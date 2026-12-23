@@ -157,3 +157,19 @@ queries from hiding a transient fault. QS endpoint comparison gates settled sign
 QT/ST, GPIO, model-specific limit inputs and public state/utility operations share
 the same protocol owner. Physical acceptance remains pending; the numerical/control
 differences are recorded in the implementation checkpoint.
+
+## Browser delivery
+
+The Web Serial worker, direct browser fallback and virtual monitor enable
+a bounded controller buffer for XyloDraw SM programs prepared on EBB 3.1.7.
+The connected firmware must match. The editor sends the same motor commands
+and waits for each reply. A dense stroke can use up to 32 slots when its
+first moves fit a 300 ms window. A rest, pen lift, stationary command or
+native motion ends that look-ahead. Short runs stay at one slot.
+
+The runner checks queue changes while idle. It verifies a single slot
+before servo changes and restores the original depth on normal completion.
+A queue acknowledgement cannot settle a stroke. Status, position and pen
+checks still apply. A stalled tab or USB connection can exceed this reserve.
+The web editor has no macOS scheduling helper. Web Serial hardware support
+remains experimental. The network runner and V1 keep their original defaults.

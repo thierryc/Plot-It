@@ -1,3 +1,4 @@
+import { WebSerialBuffer } from './web-serial-buffer.js';
 import { compileJob, compilePhases, validatePlan,validateOptions,splitForReload } from './compiler.js';
 import { planStroke } from './planner.js';
 import { fromNative,nativeEqual,toNative as importNative } from './profiles.js';
@@ -42,7 +43,7 @@ export class PlotterSession {
     const status = this.pencilRun?.status;
     return status ? { ...status, height: this.connected ? status.height : null } : null;
   }
-  constructor(private transport:ByteTransport,private clock:Clock,profile:MachineProfile){this.profile={...profile};transport.onDisconnect?.(()=>{void this.lostConnection();});}
+  constructor(private transport:ByteTransport,private clock:Clock,profile:MachineProfile,private readonly delivery?: "web-serial"){this.profile={...profile};transport.onDisconnect?.(()=>{void this.lostConnection();});}
   subscribe(observer:Observer,options:{settlementRanges?:boolean}={}):()=>void {this.observers.set(observer,options);return()=>{this.observers.delete(observer);};}
   private emit(event:Omit<SessionEvent,'timeMs'>):void {
     for(const observer of this.observers.keys()){try{const result=observer({...event,timeMs:this.clock.now(),...(event.position?{position:{...event.position}}:{})});if(result)void result.catch(()=>{});}catch{/* UI observers cannot interrupt the feeder. */}}
@@ -347,10 +348,14 @@ export class PlotterSession {
     this.origin.invalidate();
     await f.relaxServo(this.penSettings,this.profile);
   });}
-  private async returnRaised(options:PlotOptions):Promise<void> {
+  private async returnRaised(options:PlotOptions,webActive?:()=>boolean):Promise<void> {
     this.origin.require(options.profile);const f=this.device();f.invalidatePen();await f.pen(options.pen.up,options.pen,options.profile,MANUAL_PEN_MINIMUM_MS);
     const from=fromNative(this.origin.steps,options.profile);
-    for(const move of this.compileMove([from,{x:0,y:0}],options,false)){await f.motion(move);this.origin.steps={...move.toSteps};}
+    for(const move of this.compileMove([from,{x:0,y:0}],options,false)){
+      if(webActive && !webActive())throw new PlotterError('origin','Return cancelled.');
+      await f.motion(move,webActive);
+      this.origin.steps={...move.toSteps};
+    }
     await f.drain();this.emit({kind:'position',position:{x:0,y:0}});
   }
   async returnToOrigin(options:PlotOptions):Promise<void>{await this.manual(()=>this.returnRaised(options));}
@@ -377,27 +382,43 @@ export class PlotterSession {
     this.busy=true;this.paused=this.stopRequested=this.cancelled=false;this.cancelOperation=null;this.pauseReady=false;this.startedAt=this.clock.now();this.finishedMs=0;
     this.setState('starting');let pendingFirst:number|null=null,pendingLast:number|null=null;
     const settle=async()=>{const position=await this.settledPosition(f);if(pendingFirst!==null){this.settledRange(pendingFirst,pendingLast!);pendingFirst=pendingLast=null;}this.emit({kind:'position',position});};
+    const buffer = this.delivery === 'web-serial' && plan.options.profile.id === 'xylodraw'
+      && plan.backend === 'sm' && plan.options.firmware === '3.1.7' && this.firmware?.version === '3.1.7'
+      ? new WebSerialBuffer(f) : undefined;
+    let lastWebStatus = this.clock.now();
+    const uninterrupted = () => !this.cancelled;
     let result:JobState='finished',preparedHardware=false;
     try {
       await this.checkPower();this.requirePower();
       if(this.stopRequested||this.cancelled){result=this.cancelled?'cancelled':'stopped';return result;}
       preparedHardware=true;
       if(await f.purge(false)){this.origin.invalidate();throw new PlotterError('origin','Previous motion was interrupted. Restore the physical origin before starting a new plot.');}
-      await f.drain(70000);if(plan.backend==='t3'){await f.prepareModern();await f.idleDiagnostics();}await f.preparePowerMonitor();await f.protocol.request('SC,2,0');
+      await f.drain(70000);
+      if (buffer) {
+        await buffer.initialize();
+        if (this.cancelled) throw new PlotterError('origin','Drawing cancelled during setup.');
+      }
+      if(plan.backend==='t3'){await f.prepareModern();await f.idleDiagnostics();}await f.preparePowerMonitor();await f.protocol.request('SC,2,0');
       // Force the real Up before origin setup or any return/homing motion.
       this.emit({kind:'record',recordId:0,phase:'started'});
       if(this.profile.servoKind!=='brushless')await f.holdServo();
       await f.pen(this.penSettings.up,this.penSettings,this.profile,plan.records[0]!.durationMs);
       this.emit({kind:'record',recordId:0,phase:'queued'});this.settledRange(0,0);
+      if(buffer && this.cancelled)throw new PlotterError('origin','Cancelled before establishing origin.');
       if(!this.origin.matches(this.profile))await this.origin.capture(f,this.profile,'automatic');
-      if(!this.origin.isAtOrigin()&&!this.cancelled)await this.returnRaised(plan.options);
+      if(!this.origin.isAtOrigin()&&!this.cancelled)await this.returnRaised(plan.options,buffer ? uninterrupted : undefined);
       this.setState('running');
       for(const r of plan.records) {
         if(r.id===0)continue;
         if(r.kind!=='motor'||r.restBefore) {
           await settle();
+          if (buffer) await buffer.single();
           if(this.clock.now()-this.lastPowerPoll>=2000){await this.checkPower();this.requirePower();}
           await this.waitPaused(r);if(this.stopRequested||this.cancelled)break;
+          if (buffer && r.kind==='motor' && r.penDown) {
+            await buffer.beginStroke(plan,r.id);
+            if(this.stopRequested||this.cancelled)break;
+          }
         }
         if(this.cancelled)break;
         if(r.settings){this.penSettings={...r.settings.pen};}
@@ -405,18 +426,50 @@ export class PlotterSession {
         if(r.kind==='tool'||r.kind==='pause'){this.paused=true;await this.waitPaused(r);}
         else if(r.kind==='delay'){let remaining=r.durationMs;while(remaining>0&&!this.cancelled&&!this.stopRequested){await this.waitPaused(r);if(this.cancelled||this.stopRequested)break;const duration=Math.min(100,remaining);await this.clock.sleep(duration);remaining-=duration;await this.pollStatus();}if(remaining>0)break;}
         else if(r.kind==='pen')await f.pen(r.penDown?this.penSettings.down:this.penSettings.up,this.penSettings,this.profile,r.durationMs,penRecordReload(plan,r.id),!r.penDown);
-        else {await f.motion(r);this.origin.steps={...r.toSteps};if(this.clock.now()-this.lastPowerPoll>=2000){await this.checkPower();this.requirePower();}}
+        else {
+          if (buffer && this.clock.now()-lastWebStatus >= 200) {
+            await this.pollStatus();
+            lastWebStatus=this.clock.now();
+          }
+          if(this.cancelled)break;
+          await f.motion(r,buffer ? uninterrupted : undefined);
+          if(this.cancelled)break;
+          this.origin.steps={...r.toSteps};
+          if(this.clock.now()-this.lastPowerPoll>=2000){await this.checkPower();this.requirePower();}
+        }
         if(this.cancelled)break;
         this.emit({kind:'record',recordId:r.id,phase:'queued'});pendingFirst??=r.id;pendingLast=r.id;
         if(r.kind!=='motor')await settle();
       }
-      if(this.cancelled){await this.cancelOperation;await f.purge(true);this.origin.invalidate();result='cancelled';}
-      else {await settle();if(this.stopRequested){result='stopped';this.setState('returning');await this.returnRaised(plan.options);}}
+      if(this.cancelled){
+        await this.cancelOperation;
+        await f.purge(true);
+        this.origin.invalidate();
+        result='cancelled';
+      }else{
+        await settle();
+      }
+      if(buffer) await buffer.single();
+      if(result!=='cancelled' && this.stopRequested){
+        result='stopped';
+        this.setState('returning');
+        await this.returnRaised(plan.options,buffer ? uninterrupted : undefined);
+      }
       if(plan.backend==='t3')await f.idleDiagnostics();
       if(f.settledHeight!==this.penSettings.up)await f.pen(this.penSettings.up,this.penSettings,this.profile,MANUAL_PEN_MINIMUM_MS);if(this.profile.servoKind!=='brushless')await f.releaseServo(this.penSettings.servoTimeoutMs??60000);
+      if(buffer)await buffer.finish();
     } catch(error) {
       result=this.cancelOperation&&this.cancelled?'cancelled':'failed';this.origin.invalidate();
-      if(preparedHardware){await f.purge(true).catch(()=>{});await f.pen(this.penSettings.up,this.penSettings,this.profile,MANUAL_PEN_MINIMUM_MS,false,true,true).catch(()=>{});}
+      if(preparedHardware){
+        await f.purge(true).catch(()=>{});
+        // Purge requests immediate Up. Never enqueue a servo command if
+        // restoring the single command queue cannot be verified.
+        try {
+          if (buffer) await buffer.single();
+          await f.pen(this.penSettings.up,this.penSettings,this.profile,MANUAL_PEN_MINIMUM_MS,false,true,true);
+          if (buffer) await buffer.finish();
+        } catch { /* Keep the original error and the invalid origin. */ }
+      }
       if(result!=='cancelled')throw error;
     } finally {
       if(preparedHardware&&(!lifecycle.keepMotors||result!=='finished'))await this.origin.release(f).catch(()=>{this.origin.invalidate();});

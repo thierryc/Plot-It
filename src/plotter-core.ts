@@ -16,7 +16,7 @@ export interface SerialPortLike {
   open(options:{baudRate:number}):Promise<void>;close():Promise<void>;getInfo():SerialPortInfo;
 }
 export interface SerialTransport {readonly supported:boolean;requestPort():Promise<SerialPortLike>;addEventListener?(type:'disconnect',listener:(event:Event)=>void):void}
-export interface ExecutionOptions {positionBudgetMs?:number;maxCompiledCommands?:number;sleep?:(ms:number)=>Promise<void>;clock?:Clock;sessionFactory?:(port:SerialPortLike,clock:Clock,profile:import('@thierryc/plotter-core').MachineProfile)=>Promise<PlotterSession>}
+export interface ExecutionOptions {webSerial?:boolean;positionBudgetMs?:number;maxCompiledCommands?:number;sleep?:(ms:number)=>Promise<void>;clock?:Clock;sessionFactory?:(port:SerialPortLike,clock:Clock,profile:import('@thierryc/plotter-core').MachineProfile)=>Promise<PlotterSession>}
 export interface PlotProgress {completed:number;total:number;state:'idle'|'plotting'|'pausing'|'paused'|'tool-change'|'stopping'|'returning'|'stopped'|'cancelled'|'finished';tool?:string;copy?:number;copies?:number|'continuous';remainingMs?:number;nextAction?:'delay'|'continue';label?:string;pauseReason?:'tool'|'layer'}
 export interface PlotterTrace {time:number;elapsedMs?:number;commandId:number|null;command:string;reason:string;event:number;state:PlotProgress['state'];phase:'requested'|'written'|'received'|'acknowledged'|'settled'|'failed';pen:number|null;response?:string;error?:string}
 export interface PlotterJobTrace {protocol:'ebb-native-sm-v1'|'ebb-native-t3-v2';startedAt:string;firmware:string|null;settings:PlotSettings;estimatedDuration:number;plan:MotionPlan;executable:ExecutablePlan;signals:PlotSignal[];droppedSignals:number;entries:PlotterTrace[];droppedEntries:number;droppedWorkerDiagnostics?:number;checkpoint?:Checkpoint;variants?:Array<{copy:number;digest:string;program:ExecutablePlan}>}
@@ -115,7 +115,7 @@ export class PlotterCore {
       if(this.execution.sessionFactory)session=await this.execution.sessionFactory(port,this.clock,coreOptions(this.settings).profile);
       else{const reader=port.readable.getReader(),writer=port.writable.getWriter();let closed=false;
         const bytes:ByteTransport={read:async()=>{const r=await reader.read();return r.done?null:r.value;},write:b=>writer.write(b),close:async()=>{if(closed)return;closed=true;await reader.cancel().catch(()=>{});reader.releaseLock();writer.releaseLock();await port.close();}};
-        session=new PlotterSession(bytes,this.clock,coreOptions(this.settings).profile);
+        session=new PlotterSession(bytes,this.clock,coreOptions(this.settings).profile,this.execution.webSerial?'web-serial':undefined);
       }
       if(this.needsRecovery||this.session?.origin.recoveryRequired)session.origin.invalidate();session.subscribe(this.observe,{settlementRanges:true});this.session=session;session.configure(coreOptions(this.settings).pen);
       const firmware=await session.connect(),info=port.getInfo();this.label=`${info.usbVendorId?.toString(16)??'unknown'}:${info.usbProductId?.toString(16)??'unknown'} · EBB Firmware Version ${firmware.version}`;return this.label;

@@ -6,3 +6,7 @@ OpenPlotFont code: MIT; see packages/openplotfont/LICENSE.
 Third-party code and font assets retain their own licenses and attributions.
 See THIRD_PARTY_NOTICES.md, public/licenses/, and per-font notices.
 Earlier licensed versions keep their original grants.
+
+This distribution covers the web editor and V1. The browser edition adds
+bounded Web Serial buffering and worker telemetry improvements. PlotIt MCP 2
+for Mac is separate freeware with its own license and third-party notices.

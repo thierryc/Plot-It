@@ -12,6 +12,9 @@ export function text(bytes: Uint8Array): string { return Array.from(bytes,c=>Str
 /** Single exchange owner: queries cannot steal replies from motion commands. */
 export class EbbProtocol {
   private buffer='';private pendingLf=false;
+  // QC establishes the framing before web buffer negotiation. Older
+  // replies can include the QU prefix even when a separate OK follows.
+  private legacyQueries = false;
   private configurationChanges=0;
   /** Connection-local invalidation token, advanced at enqueue (before any ACK).
    * Includes raw servo/pin/reset writes and failed exchanges, not just SC/SR. */
@@ -61,16 +64,20 @@ export class EbbProtocol {
         // within the same serial-owner exchange instead of waiting for an ACK.
         await this.transport.write(ascii('V\r'));let reply=await this.line(command),remaining=4;
         while(['CU','OK','CUOK'].includes(reply)&&remaining-->0)reply=await this.line(command);
-        firmwareFromReply(reply);this.emit(command,'acknowledged');return reply;
+        firmwareFromReply(reply);this.legacyQueries=false;this.emit(command,'acknowledged');return reply;
       }
       const name=command.split(',')[0]!, first=await this.line(command,command==='QT');
       let result=first;
       if(name==='V') { if(!/^(?:V,)?EBB/.test(first))throw new PlotterError('protocol',`Unexpected V response: ${first}`); }
       else if(name==='QS'||name==='QC'||name==='QE') {
-        if(!first.startsWith(`${name},`)) {
+        this.legacyQueries = !first.startsWith(name+',');
+        if(this.legacyQueries) {
           if(!/^[+-]?\d+,[+-]?\d+$/.test(first))throw new PlotterError('protocol',`Unexpected ${name} response: ${first}`);
           const end=await this.line(command); if(end!=='OK')throw new PlotterError('protocol',`Unexpected ${name} terminator: ${end}`);
         }
+      } else if(this.legacyQueries && (command==='QU,2'||command==='QU,3')){
+        if(!/^(QU,)?[0-9]+$/.test(first) || (await this.line(command))!=='OK')
+          throw new PlotterError('protocol','Invalid legacy queue response.');
       } else if(name==='QU'){
         if(!(command==='QU,4'?/^QU,[a-f\d]+$/i:/^QU,\d+$/).test(first))throw new PlotterError('protocol',`Unexpected QU response: ${first}`);
       } else if(name==='PI'){

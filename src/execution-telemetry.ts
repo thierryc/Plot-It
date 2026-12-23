@@ -10,7 +10,9 @@ export class ExecutionTelemetry {
   }
   // A stalled renderer needs the latest state; exact record settlement survives
   // in ranges. Protocol diagnostics are explicitly lossy, never authoritative.
-  const replace=this.pending.findIndex(e=>(event.kind==='position'||event.kind==='state'||event.kind==='queue-diagnostic'||event.kind==='pen-confirmation')?e.kind===event.kind:event.kind==='record'&&(event.phase==='started'||event.phase==='queued')?e.kind==='record'&&e.phase===event.phase:false);
+  // Serial requests, writes and replies are never replacements. Avoid a
+  // linear search for each one while the page is busy displaying a preview.
+  const replace=event.kind==='exchange' ? -1 : this.pending.findIndex(e=>(event.kind==='position'||event.kind==='state'||event.kind==='queue-diagnostic'||event.kind==='pen-confirmation')?e.kind===event.kind:event.kind==='record'&&(event.phase==='started'||event.phase==='queued')?e.kind==='record'&&e.phase===event.phase:false);
   if(replace>=0){this.pending.splice(replace,1);if(event.kind!=='pen-confirmation')this.droppedDiagnostics++;}
   if(this.pending.length>=this.limit){
    const diagnostic=this.pending.findIndex(e=>e.kind==='exchange'||e.kind==='record');
