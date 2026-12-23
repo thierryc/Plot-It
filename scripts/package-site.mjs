@@ -1,3 +1,4 @@
+import { showMacRelease } from '../site/macos/release-view.ts';
 import './check-runtime.mjs';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -11,18 +12,7 @@ for (const path of ['index.html', 'app/index.html', 'docs/index.html', 'docs/sel
 const macRelease = JSON.parse(readFileSync('site/macos/release.json', 'utf8'));
 const macPage = join(directory, 'macos/index.html');
 const macDocument = new JSDOM(readFileSync(macPage, 'utf8'));
-for (const [selector, value] of [
-  ['#mac-downloads a[href$="/PlotIt-MCP-universal.dmg"]', macRelease.universalUrl],
-  ['#mac-checksums', macRelease.checksumsUrl], ['#mac-notes', macRelease.releaseNotesUrl],
-]) {
-  const link = macDocument.window.document.querySelector(selector);
-  if (!link) throw new Error(`Missing Mac release link: ${selector}`);
-  if (macRelease.available) {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid Mac release link');
-    link.setAttribute('href', url.href);
-  } else link.remove();
-}
+showMacRelease(macDocument.window.document, macRelease);
 writeFileSync(macPage, macDocument.serialize());
 macDocument.window.close();
 for (const file of readdirSync(join(directory, 'assets'), { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.js'))) {

@@ -1,6 +1,8 @@
 # Releasing PlotIt MCP separately from the web app
 
-PlotIt MCP uses its own release configuration in `macos/release.json`. The initial release candidate is **0.1.0, build 5, alpha**, minimum macOS 14. The Node/npm package version continues to describe the shared repository. The first public draft uses `plotit-mcp-v0.1.0-alpha.1`; native release tags do not trigger a web release by name alone. Building never publishes or installs the app. Signed release builds require a clean Git commit and reject source changes during the build. The sealed source archive is SHA-256 recorded in build metadata.
+These build instructions describe historical V1. V2 is distributed as closed-source freeware for personal and commercial use. Only reviewed binary release assets and public license materials belong in a V2 release. Keep private history and build records out of this repository.
+
+V1 uses its own release configuration in `macos/release.json`. The initial release candidate is **0.1.0, build 5, alpha**, minimum macOS 14. The Node/npm package version continues to describe the shared repository. The first public draft uses `plotit-mcp-v0.1.0-alpha.1`; native release tags do not trigger a web release by name alone. Building never publishes or installs the app. Signed release builds require a clean Git commit and reject source changes during the build. The sealed source archive is SHA-256 recorded in build metadata.
 
 ## Development builds
 

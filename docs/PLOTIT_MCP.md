@@ -2,6 +2,12 @@
 
 PlotIt MCP is a native macOS 14+ menu-bar companion. It bundles the plotting runtime and exposes local tools to Codex, Claude Code and Claude Desktop. No user-installed Node, npm, cloud account or public server is required. The existing browser editor remains separate; exchange SVG files with it.
 
+## Versions and licensing
+
+[PlotIt MCP 2](https://thierryc.github.io/Plot-It/macos/) is **closed-source freeware for personal and commercial use**. The universal app supports Apple Silicon and Intel Macs running macOS 14 or later. Check the Mac page for release availability. Review the freeware license and third-party notices before accepting the upgrade. You can keep V1.
+
+**Historical V1** remains available as [version 0.1.2 alpha 1, build 27](https://github.com/thierryc/Plot-It/releases/tag/plotit-mcp-v0.1.2-alpha.1) with its [original source](https://github.com/thierryc/Plot-It/tree/plotit-mcp-v0.1.2-alpha.1). This repository contains the web editor and the historical Mac implementation. GitHub’s automatic source archives do not contain V2.
+
 ## Install and connect
 
 1. Download the signed, notarized **Universal** alpha for Apple Silicon and Intel from the [Mac companion page](https://thierryc.github.io/Plot-It/macos/). Open the DMG. Move **PlotIt MCP.app** into Applications before configuring agents.

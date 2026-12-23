@@ -27,7 +27,9 @@ describe.skipIf(!directory)('hosted production artifact', () => {
     const release = JSON.parse(readFileSync('site/macos/release.json', 'utf8'));
     const macPage = new JSDOM(readFileSync(join(directory!, 'macos/index.html'), 'utf8'));
     const macDocument = macPage.window.document;
-    if (release.available) {
+    expect(macDocument.querySelector('#historic-v1 a[href$=".dmg"]')?.getAttribute('href')).toContain('plotit-mcp-v0.1.2-alpha.1/');
+    expect(macDocument.body.textContent).toContain('closed-source freeware for personal and commercial use');
+    if (release.available && release.version.startsWith('2.')) {
       expect(macDocument.querySelector('#mac-downloads a[href$="/PlotIt-MCP-universal.dmg"]')?.getAttribute('href')).toBe(release.universalUrl);
       expect(macDocument.querySelector('#mac-checksums')?.getAttribute('href')).toBe(release.checksumsUrl);
       expect(macDocument.querySelector('#mac-notes')?.getAttribute('href')).toBe(release.releaseNotesUrl);
